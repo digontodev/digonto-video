@@ -1,0 +1,108 @@
+# Builds the standalone installers of this program on GitHub's own computers and puts them on the Releases page.
+#   Linux  .deb  (Ubuntu / Debian, 64-bit: -linux.deb Intel/AMD, -linux-arm64.deb ARM)
+#   macOS  -macos-mchip.dmg (Apple chip, native) and -macos-intel.dmg (Intel Macs)
+#   Windows .exe (installer, 64-bit: -windows.exe Intel/AMD, -windows-arm64.exe ARM)
+# Start it: on the Actions page press \"Run workflow\" and tick \"Publish\" (or push a tag like v1.2.3).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Put the installers on the Releases page (version from digonto-app.json)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04      # the Qt libraries need Ubuntu 24.04 / Debian 13 or newer
+          - os: ubuntu-24.04-arm  # ARM Linux (Digonto OS on Apple silicon in UTM, ARM PCs, Raspberry Pi 5)
+          - os: windows-latest
+          - os: windows-11-arm    # Windows on ARM (Snapdragon laptops, Windows 11 in Parallels / UTM on Apple silicon)
+          - os: macos-15-intel    # Intel Macs
+          - os: macos-15          # Apple chip Macs (M1 and newer): native, no Rosetta (Rosetta goes away from macOS 28)
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src/digonto-video
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Libraries (exact versions, SHA-256 checked)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          REQ=src/digonto-video/requirements.txt
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$RUNNER_ARCH" = "X64" ] && [ -f src/digonto-video/requirements-macos-intel.txt ]; then REQ=src/digonto-video/requirements-macos-intel.txt; fi
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$RUNNER_ARCH" = "ARM64" ] && [ -f src/digonto-video/requirements-windows-arm64.txt ]; then REQ=src/digonto-video/requirements-windows-arm64.txt; fi
+          python -m pip install --require-hashes -r "$REQ"
+          # helpers that exist only as Intel/AMD files (e.g. ffmpeg.exe): Windows 11 on ARM runs them through its built-in emulation
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$RUNNER_ARCH" = "ARM64" ] && [ -f src/digonto-video/requirements-windows-arm64-x64helpers.txt ]; then
+            SP=$(python -c "import sysconfig;print(sysconfig.get_paths()['purelib'])")
+            python -m pip install --require-hashes --no-deps --only-binary=:all: --platform win_amd64 --upgrade --target "$SP" -r src/digonto-video/requirements-windows-arm64-x64helpers.txt
+          fi
+          python -m pip install pyinstaller==6.22.3
+      - name: Inno Setup (Windows installer maker)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build
+        shell: bash
+        run: python src/digonto-video/packaging/build.py --root src --apps digonto-video --out dist
+      - name: Fixed names (stable download links for digonto.dev)
+        shell: bash
+        run: |
+          N="${{ github.event.repository.name }}"
+          for f in dist/*; do
+            case "$f" in
+              *.exe) if [ "$RUNNER_ARCH" = "ARM64" ]; then mv "$f" "dist/$N-windows-arm64.exe"; else mv "$f" "dist/$N-windows.exe"; fi ;;
+              *.dmg) if [ "$RUNNER_ARCH" = "ARM64" ]; then mv "$f" "dist/$N-macos-mchip.dmg"; else mv "$f" "dist/$N-macos-intel.dmg"; fi ;;
+              *.deb) if [ "$RUNNER_ARCH" = "ARM64" ]; then mv "$f" "dist/$N-linux-arm64.deb"; else mv "$f" "dist/$N-linux.deb"; fi ;;
+            esac
+          done
+          ls -la dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: digonto-video-${{ matrix.os }}
+          path: dist/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else echo "tag=v$(python3 -c 'import json;print(json.load(open("digonto-app.json"))["version"])')" >> "$GITHUB_OUTPUT"; fi
+          echo "name=$(python3 -c 'import json;print(json.load(open("digonto-app.json"))["name"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Put the installers on the Releases page
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          name: ${{ steps.v.outputs.name }} ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Offline installers - no account, no internet needed.
+            - Windows 10/11: `-windows.exe` (Intel/AMD), `-windows-arm64.exe` (Windows 11 on ARM)
+            - macOS 13 or newer: `-macos-mchip.dmg` for Apple chip Macs (M1 and newer), `-macos-intel.dmg` for Intel Macs
+              First start: System Settings > Privacy & Security > Open Anyway (not signed by Apple yet).
+            - Ubuntu 24.04+ / Debian 13+: `-linux.deb` (Intel/AMD), `-linux-arm64.deb` (ARM)
+          files: dist/*

@@ -1,0 +1,42 @@
+{
+  "slug": "digonto-video",
+  "name": "Digonto Video",
+  "version": "1.0.0",
+  "comment": "Easy video editor for content creators: cut, titles, music, export for YouTube, TikTok, Instagram",
+  "entry": "digonto_video.py",
+  "files": [
+    "digonto_video.py",
+    "videokit",
+    "digonto_ui.py",
+    "digonto_frame.py",
+    "assets",
+    "requirements.txt",
+    "README.txt"
+  ],
+  "requirements": "requirements.txt",
+  "check": "import PySide6.QtWidgets, PySide6.QtMultimedia, PySide6.QtMultimediaWidgets, imageio_ffmpeg",
+  "needs_tk": false,
+  "apt": [
+    "libxcb-cursor0",
+    "libpulse0",
+    "libpulse-mainloop-glib0"
+  ],
+  "macos_min": 13,
+  "categories": "AudioVideo;Video;AudioVideoEditing;",
+  "keywords": "video;editor;edit;cut;youtube;tiktok;instagram;reels;shorts;titles;music;",
+  "wm_class": "digonto-video",
+  "mime": [
+    "application/x-digonto-video"
+  ],
+  "legacy": {
+    "linux": [],
+    "darwin": [],
+    "windows": []
+  },
+  "extensions": [
+    ".dvid"
+  ],
+  "uti": [
+    "dev.digonto.video-project"
+  ]
+}
