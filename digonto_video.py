@@ -1,9 +1,12 @@
 """Digonto Video - easy video editor for content creators (YouTube, Shorts, TikTok, Instagram, Facebook).
 
-Clips and pictures on a timeline, cut and trim, titles, background music, speed and fades; export in the right size
-for each site with the private ffmpeg, then open the site's upload page. Works offline."""
+Premiere-like basics, kept simple: V1 main track with cuts and transitions, V2/V3 overlays (picture in picture,
+logo, green screen), titles with templates and animation, A1 music and A2 voice with ducking, colour and effects,
+Ken Burns motion, speed and reverse, freeze frame, markers, auto captions (offline Whisper), and export presets
+for every big site with the private ffmpeg, then the site's upload page. Works offline."""
 import os
 import sys
+import tempfile
 import threading
 import time
 
@@ -11,17 +14,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from PySide6.QtCore import QObject, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPixmap  # noqa: E402
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer  # noqa: E402
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox,  # noqa: E402
-                               QFileDialog, QFormLayout, QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QSlider, QSplitter, QStackedWidget,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QFileDialog, QFontComboBox, QFormLayout, QFrame, QGraphicsPixmapItem, QGraphicsScene,
+                               QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QScrollArea, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 import digonto_ui as ui  # noqa: E402
-from videokit import media, model, render  # noqa: E402
+from videokit import captions, media, model, render  # noqa: E402
 from videokit.timeline import Timeline, tc  # noqa: E402
 
 APP_NAME = "Digonto Video"
@@ -32,7 +35,10 @@ MEDIA_FILTER = ("Media (" + " ".join("*" + e for e in model.VIDEO_EXT + model.IM
                 ";;Videos (" + " ".join("*" + e for e in model.VIDEO_EXT) + ")"
                 ";;Pictures (" + " ".join("*" + e for e in model.IMAGE_EXT) + ")"
                 ";;Music and sound (" + " ".join("*" + e for e in model.AUDIO_EXT) + ")")
+VISUAL_FILTER = "Videos and pictures (" + " ".join("*" + e for e in model.VIDEO_EXT + model.IMAGE_EXT) + ")"
+SOUND_FILTER = "Music and sound (" + " ".join("*" + e for e in model.AUDIO_EXT + model.VIDEO_EXT) + ")"
 STILL_SECONDS = 4.0                     # a picture lasts this long when added
+FREEZE_SECONDS = 2.0
 
 
 class Bridge(QObject):
@@ -41,6 +47,8 @@ class Bridge(QObject):
     wave = Signal(str, list)
     progress = Signal(float)
     done = Signal(bool, str)
+    frame = Signal(int, str)
+    status = Signal(str)
 
 
 def kind_of(path):
@@ -52,13 +60,23 @@ def kind_of(path):
     return "video"
 
 
+def settings():
+    return QSettings("Digonto", "Video")
+
+
+def frames_dir():
+    d = os.path.join(os.path.expanduser("~"), "Videos", "Digonto Video", "Frames")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 # ------------------------------------------------------------------------------------------------- export --
 class ExportDialog(QDialog):
     def __init__(self, win):
         super().__init__(win)
         self.win, self.p = win, win.p
         self.setWindowTitle("Export video")
-        self.setMinimumSize(560, 470)
+        self.setMinimumSize(600, 540)
         self.stop = False
         self.br = Bridge()
         self.br.progress.connect(self._progress)
@@ -75,6 +93,21 @@ class ExportDialog(QDialog):
         if self.list.currentRow() < 0:
             self.list.setCurrentRow(0)
         v.addWidget(self.list, 1)
+        form = QFormLayout()
+        self.quality = QComboBox()
+        self.quality.addItems(list(render.QUALITY))
+        self.quality.setCurrentText(settings().value("quality", "Standard"))
+        self.quality.setToolTip("High and Best look a little better and take longer")
+        self.rate = QComboBox()
+        self.rate.addItems(["As the site wants (30)", "24 (film)", "25", "30", "50", "60 (smooth, games, sport)"])
+        self.loud = QCheckBox("Even loudness for YouTube, TikTok and Instagram (-14 LUFS)")
+        self.loud.setChecked(self.p.loudness)
+        self.sound_only = QCheckBox("Sound only (.m4a) - for a podcast or to check the mix")
+        form.addRow("Quality", self.quality)
+        form.addRow("Frames a second", self.rate)
+        form.addRow("", self.loud)
+        form.addRow("", self.sound_only)
+        v.addLayout(form)
         row = QHBoxLayout()
         self.path = QLineEdit(self._default_path())
         b = QPushButton("Choose …")
@@ -83,6 +116,7 @@ class ExportDialog(QDialog):
         row.addWidget(self.path, 1)
         row.addWidget(b)
         v.addLayout(row)
+        self.sound_only.toggled.connect(self._ext)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.hide()
@@ -113,15 +147,23 @@ class ExportDialog(QDialog):
 
     def _default_path(self):
         base = os.path.splitext(os.path.basename(self.p.path))[0] if self.p.path else "My video"
-        folder = QSettings("Digonto", "Video").value("export_dir", os.path.join(os.path.expanduser("~"), "Videos"))
+        folder = settings().value("export_dir", os.path.join(os.path.expanduser("~"), "Videos"))
         if not os.path.isdir(folder):
             folder = os.path.expanduser("~")
         return os.path.join(folder, base + ".mp4")
 
+    def _ext(self, sound):
+        p = self.path.text()
+        root = os.path.splitext(p)[0]
+        self.path.setText(root + (".m4a" if sound else ".mp4"))
+
     def _choose(self):
-        f, _ = QFileDialog.getSaveFileName(self, "Save video as", self.path.text(), "MP4 video (*.mp4)")
+        sound = self.sound_only.isChecked()
+        f, _ = QFileDialog.getSaveFileName(self, "Save as", self.path.text(),
+                                           "Sound (*.m4a)" if sound else "MP4 video (*.mp4)")
         if f:
-            self.path.setText(f if f.lower().endswith(".mp4") else f + ".mp4")
+            ext = ".m4a" if sound else ".mp4"
+            self.path.setText(f if f.lower().endswith(ext) else f + ext)
 
     def _preset(self):
         it = self.list.currentItem()
@@ -131,20 +173,27 @@ class ExportDialog(QDialog):
         out = self.path.text().strip()
         if not out:
             return
-        if not out.lower().endswith(".mp4"):
-            out += ".mp4"
+        sound = self.sound_only.isChecked()
+        ext = ".m4a" if sound else ".mp4"
+        if not out.lower().endswith(ext):
+            out = os.path.splitext(out)[0] + ext
         if os.path.exists(out) and QMessageBox.question(self, "Export", f"{os.path.basename(out)} already exists. "
                                                         "Replace it?") != QMessageBox.Yes:
             return
         name = self._preset()
         w, h, fps = render.PRESETS[name][:3]
+        r = self.rate.currentIndex()
+        if r > 0:
+            fps = (24, 25, 30, 50, 60)[r - 1]
         self.p.preset, self.p.width, self.p.height, self.p.fps = name, w, h, fps
+        self.p.loudness = self.loud.isChecked()
         self.win.preview_shape()
         miss = self.p.missing_files()
         if miss:
             QMessageBox.warning(self, "Export", "These files are missing:\n" + "\n".join(miss))
             return
-        QSettings("Digonto", "Video").setValue("export_dir", os.path.dirname(out))
+        settings().setValue("export_dir", os.path.dirname(out))
+        settings().setValue("quality", self.quality.currentText())
         self.out, self.stop, self.busy = out, False, True
         self.bar.setValue(0)
         self.bar.show()
@@ -153,10 +202,12 @@ class ExportDialog(QDialog):
         self.msg.setText(f"Making {os.path.basename(out)} for {name} …")
         for x in (self.folder_btn, self.upload_btn):
             x.hide()
+        q = self.quality.currentText()
 
         def work():
             try:
-                ok, m = render.export(self.p, out, progress=self.br.progress.emit, cancel=lambda: self.stop)
+                ok, m = render.export(self.p, out, progress=self.br.progress.emit, cancel=lambda: self.stop,
+                                      quality=q, audio_only=sound)
             except Exception as e:  # noqa: BLE001
                 ok, m = False, str(e)
             self.br.done.emit(ok, m)
@@ -171,7 +222,7 @@ class ExportDialog(QDialog):
         self.cancel_btn.setText("Close")
         if ok:
             size = os.path.getsize(self.out) / 1048576
-            url = render.PRESETS[self.p.preset][4]
+            url = render.PRESETS[self.p.preset][4] if not self.out.endswith(".m4a") else ""
             self.msg.setText(f"Ready: {self.out}  ({size:.1f} MB)." + (
                 "  Press Upload: the site's upload page opens - pick this file there." if url else ""))
             self.folder_btn.show()
@@ -199,6 +250,132 @@ class ExportDialog(QDialog):
         super().closeEvent(e)
 
 
+# ------------------------------------------------------------------------------------------- auto captions --
+class CaptionsDialog(QDialog):
+    """speech -> subtitles on this computer (Whisper). The model is downloaded once (about 550 MB)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Auto captions")
+        self.setMinimumWidth(520)
+        self.stop = False
+        self.busy = False
+        self.br = Bridge()
+        self.br.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
+        self.br.status.connect(lambda s: self.msg.setText(s))
+        self.br.done.connect(self._done)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("<b>Turn what people say into captions.</b><br>Everything happens on this computer - "
+                           "nothing is uploaded."))
+        f = QFormLayout()
+        self.lang = QComboBox()
+        self.lang.addItems(list(captions.LANGUAGES))
+        self.lang.setCurrentText(settings().value("cap_lang", "Find out by itself"))
+        self.translate = QCheckBox("Write the captions in English (translate)")
+        self.style = QComboBox()
+        self.style.addItems(list(model.TITLE_TEMPLATES))
+        self.style.setCurrentText("Subtitle")
+        self.replace = QCheckBox("Remove the captions made before")
+        self.replace.setChecked(True)
+        f.addRow("Spoken language", self.lang)
+        f.addRow("", self.translate)
+        f.addRow("Look", self.style)
+        f.addRow("", self.replace)
+        v.addLayout(f)
+        size = captions.MODEL["size"] / 1048576
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        if not captions.engine_ok():
+            self.info.setText("Auto captions are not available on this computer type (Intel Mac or Windows on ARM). "
+                              "You can still import captions from a .srt file.")
+        elif not captions.have_model():
+            self.info.setText(f"The first time, the speech model is downloaded once ({size:.0f} MB). "
+                              "After that captions work without internet.")
+        else:
+            self.info.setText("Speech model ready.")
+        v.addWidget(self.info)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.hide()
+        v.addWidget(self.bar)
+        self.msg = QLabel("")
+        self.msg.setWordWrap(True)
+        v.addWidget(self.msg)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.clicked.connect(self._cancel)
+        self.go = QPushButton("Make captions")
+        ui.primary(self.go)
+        self.go.setEnabled(captions.engine_ok())
+        self.go.clicked.connect(self.start)
+        row.addWidget(self.close_btn)
+        row.addWidget(self.go)
+        v.addLayout(row)
+        self.result = []
+
+    def start(self):
+        p = self.win.p
+        if not any(c.has_audio and not c.muted for c in p.clips + p.overlays):
+            QMessageBox.information(self, "Auto captions", "The clips on the timeline have no sound to listen to.")
+            return
+        settings().setValue("cap_lang", self.lang.currentText())
+        self.busy, self.stop = True, False
+        self.go.setEnabled(False)
+        self.close_btn.setText("Stop")
+        self.bar.setValue(0)
+        self.bar.show()
+        lang = captions.LANGUAGES[self.lang.currentText()]
+        tr = self.translate.isChecked()
+
+        def work():
+            try:
+                if not captions.have_model():
+                    self.br.status.emit("Downloading the speech model (only once) …")
+                    ok, m = captions.download(self.br.progress.emit, lambda: self.stop)
+                    if not ok:
+                        self.br.done.emit(False, m)
+                        return
+                self.br.status.emit("Getting the sound of the clips …")
+                self.br.progress.emit(0.0)
+                with tempfile.TemporaryDirectory(prefix="digonto-cap-") as d:
+                    wav = render.speech_wav(p, os.path.join(d, "speech.wav"))
+                    audio = captions.read_wav(wav)
+                self.br.status.emit("Listening … (this can take a few minutes)")
+                segs = captions.transcribe(audio, lang, tr, self.br.progress.emit, lambda: self.stop)
+                if self.stop:
+                    self.br.done.emit(False, "Stopped.")
+                    return
+                self.result = captions.tidy(segs)
+                self.br.done.emit(True, f"{len(self.result)} captions made.")
+            except Exception as e:  # noqa: BLE001
+                self.br.done.emit(False, f"Auto captions did not work: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _done(self, ok, m):
+        self.busy = False
+        self.go.setEnabled(True)
+        self.close_btn.setText("Close")
+        self.msg.setText(m)
+        if not ok:
+            self.bar.hide()
+            return
+        self.win.add_captions(self.result, self.style.currentText(), self.replace.isChecked())
+        self.info.setText("Speech model ready.")
+
+    def _cancel(self):
+        if self.busy:
+            self.stop = True
+        else:
+            self.accept()
+
+    def closeEvent(self, e):
+        if self.busy:
+            self.stop = True
+        super().closeEvent(e)
+
+
 # --------------------------------------------------------------------------------------------- inspector --
 def spin(lo, hi, step, dec, suffix=""):
     s = QDoubleSpinBox()
@@ -211,17 +388,24 @@ def spin(lo, hi, step, dec, suffix=""):
 
 
 class Inspector(QStackedWidget):
-    """settings of the selected clip, title or music (or of the whole video when nothing is selected)"""
+    """settings of the selected clip, overlay, title or sound (or of the whole video when nothing is selected)"""
 
     def __init__(self, win):
         super().__init__()
         self.win = win
         self.loading = False
-        self.setMinimumWidth(250)
+        self.setMinimumWidth(280)
         self.addWidget(self._project_page())
-        self.addWidget(self._clip_page())
-        self.addWidget(self._text_page())
-        self.addWidget(self._music_page())
+        self.addWidget(self._scroll(self._clip_page()))
+        self.addWidget(self._scroll(self._text_page()))
+        self.addWidget(self._scroll(self._music_page()))
+
+    def _scroll(self, w):
+        s = QScrollArea()
+        s.setWidgetResizable(True)
+        s.setFrameShape(QFrame.NoFrame)
+        s.setWidget(w)
+        return s
 
     def _page(self, title):
         w = QWidget()
@@ -232,19 +416,32 @@ class Inspector(QStackedWidget):
         f = QFormLayout()
         f.setLabelAlignment(Qt.AlignRight)
         v.addLayout(f)
-        return w, v, f
+        return w, v, f, h
+
+    def _section(self, v, title):
+        lab = QLabel(title.upper())
+        lab.setStyleSheet("color:#9F8BB5; font-size:11px; font-weight:700; margin-top:10px;")
+        v.addWidget(lab)
+        f = QFormLayout()
+        f.setLabelAlignment(Qt.AlignRight)
+        v.addLayout(f)
+        return f
 
     def _project_page(self):
-        w, v, f = self._page("Video")
+        w, v, f, _h = self._page("Video")
         self.preset = QComboBox()
         self.preset.addItems(list(render.PRESETS))
         self.preset.currentTextChanged.connect(self._set_preset)
         f.addRow("Made for", self.preset)
+        self.loud = QCheckBox("Even loudness (-14 LUFS)")
+        self.loud.toggled.connect(self._set_loud)
+        f.addRow("", self.loud)
         self.info = QLabel("")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         tip = QLabel("Tips: drop videos, pictures and music on the window. Click the timeline to move the "
-                     "playhead, S cuts there. Select an item to change it here.")
+                     "playhead, S cuts there, M sets a marker. Select an item to change it here. When the video "
+                     "is paused, the preview shows the exact picture of the export.")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#9F8BB5;")
         v.addWidget(tip)
@@ -252,57 +449,138 @@ class Inspector(QStackedWidget):
         return w
 
     def _clip_page(self):
-        w, v, f = self._page("Clip")
+        w, v, f, self.c_title = self._page("Clip")
         self.c_name = QLabel("")
         self.c_name.setWordWrap(True)
         v.insertWidget(1, self.c_name)
         self.c_in = spin(0, 86400, 0.1, 2, " s")
         self.c_out = spin(0, 86400, 0.1, 2, " s")
         self.c_speed = spin(0.25, 4.0, 0.25, 2, "×")
-        self.c_vol = spin(0, 300, 10, 0, " %")
-        self.c_mute = QCheckBox("No sound")
-        self.c_fin = spin(0, 10, 0.25, 2, " s")
-        self.c_fout = spin(0, 10, 0.25, 2, " s")
+        self.c_rev = QCheckBox("Play backwards")
+        for label, wd in (("Start in file", self.c_in), ("End in file", self.c_out), ("Speed", self.c_speed),
+                          ("", self.c_rev)):
+            f.addRow(label, wd)
+        # overlay only
+        self.ov_box = QWidget()
+        ovl = QVBoxLayout(self.ov_box)
+        ovl.setContentsMargins(0, 0, 0, 0)
+        fo = self._section(ovl, "Position (overlay)")
+        self.o_start = spin(0, 86400, 0.1, 2, " s")
+        self.o_track = QComboBox()
+        self.o_track.addItems(["V2", "V3 (on top)"])
+        self.o_pos = QComboBox()
+        self.o_pos.addItems(["Custom", "Top left", "Top right", "Bottom left", "Bottom right", "Centre", "Full frame"])
+        self.o_x = spin(-0.5, 1.5, 0.02, 2)
+        self.o_y = spin(-0.5, 1.5, 0.02, 2)
+        self.o_scale = spin(2, 200, 5, 0, " %")
+        self.o_rot = spin(-180, 180, 5, 0, "°")
+        self.o_op = spin(0, 100, 5, 0, " %")
+        self.o_key = QCheckBox("Remove green background (green screen)")
+        for label, wd in (("Starts at", self.o_start), ("Track", self.o_track), ("Place", self.o_pos),
+                          ("Across", self.o_x), ("Down", self.o_y), ("Size", self.o_scale), ("Turn", self.o_rot),
+                          ("See-through", self.o_op), ("", self.o_key)):
+            fo.addRow(label, wd)
+        v.addWidget(self.ov_box)
+        fr = self._section(v, "Frame and motion")
         self.c_fit = QComboBox()
         self.c_fit.addItems(["Fit (black bars)", "Fill (crop the edges)"])
-        for label, wd in (("Start in file", self.c_in), ("End in file", self.c_out), ("Speed", self.c_speed),
-                          ("Volume", self.c_vol), ("", self.c_mute), ("Fade in", self.c_fin), ("Fade out", self.c_fout),
-                          ("Frame", self.c_fit)):
-            f.addRow(label, wd)
-        for s in (self.c_in, self.c_out, self.c_speed, self.c_vol, self.c_fin, self.c_fout):
+        self.c_focus = QSlider(Qt.Horizontal)
+        self.c_focus.setRange(0, 100)
+        self.c_focus.setToolTip("Fill: which part stays in the picture - left, middle or right (auto reframe for "
+                                "upright videos)")
+        self.c_motion = QComboBox()
+        self.c_motion.addItems(model.MOTIONS)
+        self.c_fin = spin(0, 10, 0.25, 2, " s")
+        self.c_fout = spin(0, 10, 0.25, 2, " s")
+        for label, wd in (("Frame", self.c_fit), ("Keep", self.c_focus), ("Motion", self.c_motion),
+                          ("Fade in", self.c_fin), ("Fade out", self.c_fout)):
+            fr.addRow(label, wd)
+        fc = self._section(v, "Colour")
+        self.e_bright = spin(-0.5, 0.5, 0.02, 2)
+        self.e_contrast = spin(0.5, 2.0, 0.05, 2)
+        self.e_sat = spin(0.0, 3.0, 0.1, 2)
+        self.e_temp = spin(2000, 12000, 250, 0, " K")
+        self.e_temp.setToolTip("Lower = warmer (orange), higher = cooler (blue). 6500 K = as filmed.")
+        self.e_vig = spin(0, 1, 0.1, 2)
+        self.e_bw = QCheckBox("Black and white")
+        self.e_blur = spin(0, 30, 1, 1)
+        self.e_sharp = spin(0, 1.5, 0.1, 2)
+        for label, wd in (("Brightness", self.e_bright), ("Contrast", self.e_contrast), ("Saturation", self.e_sat),
+                          ("Temperature", self.e_temp), ("Vignette", self.e_vig), ("", self.e_bw), ("Blur", self.e_blur),
+                          ("Sharpen", self.e_sharp)):
+            fc.addRow(label, wd)
+        b = QPushButton("Reset colour")
+        b.clicked.connect(self._reset_look)
+        fc.addRow("", b)
+        fa = self._section(v, "Sound")
+        self.c_vol = spin(0, 300, 10, 0, " %")
+        self.c_mute = QCheckBox("No sound")
+        self.c_den = QCheckBox("Clean the voice (less hiss and hum)")
+        for label, wd in (("Volume", self.c_vol), ("", self.c_mute), ("", self.c_den)):
+            fa.addRow(label, wd)
+        self.tr_box = QWidget()
+        trl = QVBoxLayout(self.tr_box)
+        trl.setContentsMargins(0, 0, 0, 0)
+        ft = self._section(trl, "Transition to the next clip")
+        self.c_trans = QComboBox()
+        self.c_trans.addItems(list(model.TRANSITIONS))
+        self.c_tdur = spin(0.1, 3.0, 0.1, 2, " s")
+        ft.addRow("Type", self.c_trans)
+        ft.addRow("Length", self.c_tdur)
+        v.addWidget(self.tr_box)
+        for s in (self.c_in, self.c_out, self.c_speed, self.c_vol, self.c_fin, self.c_fout, self.e_bright,
+                  self.e_contrast, self.e_sat, self.e_temp, self.e_vig, self.e_blur, self.e_sharp, self.c_tdur,
+                  self.o_start, self.o_x, self.o_y, self.o_scale, self.o_rot, self.o_op):
             s.valueChanged.connect(self._clip_changed)
-        self.c_mute.toggled.connect(self._clip_changed)
-        self.c_fit.currentIndexChanged.connect(self._clip_changed)
+        for c in (self.c_mute, self.c_rev, self.e_bw, self.c_den, self.o_key):
+            c.toggled.connect(self._clip_changed)
+        for c in (self.c_fit, self.c_motion, self.c_trans, self.o_track):
+            c.currentIndexChanged.connect(self._clip_changed)
+        self.c_focus.valueChanged.connect(self._clip_changed)
+        self.o_pos.activated.connect(self._place)
         row = QHBoxLayout()
         for text, fn in (("Cut here (S)", self.win.split), ("Duplicate", self.win.duplicate), ("Remove", self.win.delete)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
+        v.addSpacing(8)
         v.addLayout(row)
         v.addStretch(1)
         return w
 
     def _text_page(self):
-        w, v, f = self._page("Title")
+        w, v, f, _h = self._page("Title")
         self.t_text = QPlainTextEdit()
         self.t_text.setMaximumHeight(80)
         self.t_text.textChanged.connect(self._text_changed)
         v.insertWidget(1, self.t_text)
+        self.t_tpl = QComboBox()
+        self.t_tpl.addItems(["Choose a look …"] + list(model.TITLE_TEMPLATES))
+        self.t_tpl.activated.connect(self._template)
         self.t_start = spin(0, 86400, 0.1, 2, " s")
         self.t_dur = spin(0.3, 86400, 0.1, 2, " s")
+        self.t_font = QFontComboBox()
         self.t_size = spin(2, 30, 0.5, 1, " %")
         self.t_pos = QComboBox()
         self.t_pos.addItems(["Bottom", "Middle", "Top"])
+        self.t_align = QComboBox()
+        self.t_align.addItems(["Centred", "Left (lower third)"])
+        self.t_anim = QComboBox()
+        self.t_anim.addItems(["None", "Fade", "Slide up"])
         self.t_box = QCheckBox("Dark box behind")
         self.t_bold = QCheckBox("Bold")
         self.t_color = QPushButton("Colour …")
         self.t_color.clicked.connect(self._pick_color)
-        for label, wd in (("Starts at", self.t_start), ("Shows for", self.t_dur), ("Letter size", self.t_size),
-                          ("Place", self.t_pos), ("", self.t_box), ("", self.t_bold), ("", self.t_color)):
+        for label, wd in (("Template", self.t_tpl), ("Starts at", self.t_start), ("Shows for", self.t_dur),
+                          ("Font", self.t_font), ("Letter size", self.t_size), ("Place", self.t_pos),
+                          ("Line up", self.t_align), ("Comes in", self.t_anim), ("", self.t_box), ("", self.t_bold),
+                          ("", self.t_color)):
             f.addRow(label, wd)
         for s in (self.t_start, self.t_dur, self.t_size):
             s.valueChanged.connect(self._text_changed)
-        self.t_pos.currentIndexChanged.connect(self._text_changed)
+        for c in (self.t_pos, self.t_align, self.t_anim):
+            c.currentIndexChanged.connect(self._text_changed)
+        self.t_font.currentFontChanged.connect(self._text_changed)
         self.t_box.toggled.connect(self._text_changed)
         self.t_bold.toggled.connect(self._text_changed)
         b = QPushButton("Remove title")
@@ -312,10 +590,12 @@ class Inspector(QStackedWidget):
         return w
 
     def _music_page(self):
-        w, v, f = self._page("Music")
+        w, v, f, _h = self._page("Sound")
         self.m_name = QLabel("")
         self.m_name.setWordWrap(True)
         v.insertWidget(1, self.m_name)
+        self.m_track = QComboBox()
+        self.m_track.addItems(["A1 - music", "A2 - voice"])
         self.m_start = spin(0, 86400, 0.1, 2, " s")
         self.m_in = spin(0, 86400, 0.1, 2, " s")
         self.m_dur = spin(0.3, 86400, 0.1, 2, " s")
@@ -323,52 +603,104 @@ class Inspector(QStackedWidget):
         self.m_fin = spin(0, 20, 0.5, 1, " s")
         self.m_fout = spin(0, 20, 0.5, 1, " s")
         self.m_duck = QCheckBox("Quieter while the clips have sound")
-        for label, wd in (("Starts at", self.m_start), ("Start in file", self.m_in), ("Length", self.m_dur),
-                          ("Volume", self.m_vol), ("Fade in", self.m_fin), ("Fade out", self.m_fout), ("", self.m_duck)):
+        self.m_den = QCheckBox("Clean the voice (less hiss and hum)")
+        for label, wd in (("Track", self.m_track), ("Starts at", self.m_start), ("Start in file", self.m_in),
+                          ("Length", self.m_dur), ("Volume", self.m_vol), ("Fade in", self.m_fin),
+                          ("Fade out", self.m_fout), ("", self.m_duck), ("", self.m_den)):
             f.addRow(label, wd)
         for s in (self.m_start, self.m_in, self.m_dur, self.m_vol, self.m_fin, self.m_fout):
             s.valueChanged.connect(self._music_changed)
         self.m_duck.toggled.connect(self._music_changed)
-        b = QPushButton("Remove music")
+        self.m_den.toggled.connect(self._music_changed)
+        self.m_track.currentIndexChanged.connect(self._music_changed)
+        b = QPushButton("Remove")
         b.clicked.connect(self.win.delete)
         v.addWidget(b)
         v.addStretch(1)
         return w
 
     # ---- show
+    def item(self):
+        kind, i = self.win.tl.sel
+        if kind in ("clip", "ov", "text", "music"):
+            items = self.win.tl.items(kind)
+            if 0 <= i < len(items):
+                return kind, items[i]
+        return "", None
+
     def show_for(self, kind, i):
         p = self.win.p
         self.loading = True
         try:
-            if kind == "clip" and 0 <= i < len(p.clips):
-                c = p.clips[i]
+            k, it = self.item()
+            if k in ("clip", "ov"):
+                c, ov = it, k == "ov"
+                self.c_title.setText("<b>Overlay</b>" if ov else "<b>Clip</b>")
                 self.c_name.setText(os.path.basename(c.src) + ("  (picture)" if c.kind == "image" else ""))
-                self.c_in.setEnabled(c.kind == "video")
-                self.c_speed.setEnabled(c.kind == "video")
-                self.c_vol.setEnabled(c.has_audio)
-                self.c_mute.setEnabled(c.has_audio)
+                vid = c.kind == "video"
+                for wdg in (self.c_in, self.c_speed, self.c_rev):
+                    wdg.setEnabled(vid)
+                for wdg in (self.c_vol, self.c_mute, self.c_den):
+                    wdg.setEnabled(c.has_audio)
                 self.c_in.setValue(c.src_in)
                 self.c_out.setValue(c.src_out)
                 self.c_speed.setValue(c.speed)
+                e = c.effects
+                self.c_rev.setChecked(bool(e.get("reverse")))
                 self.c_vol.setValue(c.volume * 100)
                 self.c_mute.setChecked(c.muted)
+                self.c_den.setChecked(bool(e.get("denoise")))
                 self.c_fin.setValue(c.fade_in)
                 self.c_fout.setValue(c.fade_out)
                 self.c_fit.setCurrentIndex(1 if c.fit == "fill" else 0)
+                self.c_focus.setValue(int(float(e.get("focus", 0.5)) * 100))
+                self.c_motion.setCurrentText(e.get("motion", "None"))
+                self.e_bright.setValue(e["brightness"])
+                self.e_contrast.setValue(e["contrast"])
+                self.e_sat.setValue(e["saturation"])
+                self.e_temp.setValue(e["temperature"])
+                self.e_vig.setValue(e["vignette"])
+                self.e_bw.setChecked(bool(e["bw"]))
+                self.e_blur.setValue(e["blur"])
+                self.e_sharp.setValue(e["sharpen"])
+                self.ov_box.setVisible(ov)
+                self.tr_box.setVisible(not ov and i < len(p.clips) - 1)
+                self.c_fit.setEnabled(not ov)
+                self.c_focus.setEnabled(not ov)
+                self.c_motion.setEnabled(not ov)
+                if ov:
+                    self.o_start.setValue(c.start)
+                    self.o_track.setCurrentIndex(c.track)
+                    self.o_x.setValue(c.x)
+                    self.o_y.setValue(c.y)
+                    self.o_scale.setValue(c.scale * 100)
+                    self.o_rot.setValue(c.rotation)
+                    self.o_op.setValue(c.opacity * 100)
+                    self.o_key.setChecked(c.key_green)
+                    self.o_pos.setCurrentIndex(0)
+                else:
+                    self.c_trans.setCurrentText(c.transition)
+                    self.c_tdur.setValue(c.trans_dur)
                 self.setCurrentIndex(1)
-            elif kind == "text" and 0 <= i < len(p.texts):
-                t = p.texts[i]
+            elif k == "text":
+                t = it
                 self.t_text.setPlainText(t.text)
+                self.t_tpl.setCurrentIndex(0)
                 self.t_start.setValue(t.start)
                 self.t_dur.setValue(t.dur)
+                if t.font:
+                    self.t_font.setCurrentFont(QFont(t.font))
                 self.t_size.setValue(t.size * 100)
                 self.t_pos.setCurrentIndex(0 if t.y > 0.66 else 2 if t.y < 0.34 else 1)
+                self.t_align.setCurrentIndex(1 if t.align == "left" else 0)
+                self.t_anim.setCurrentText(t.anim)
                 self.t_box.setChecked(t.box)
                 self.t_bold.setChecked(t.bold)
                 self.setCurrentIndex(2)
-            elif kind == "music" and 0 <= i < len(p.music):
-                m = p.music[i]
+            elif k == "music":
+                m = it
                 self.m_name.setText(os.path.basename(m.src))
+                self.m_track.setCurrentIndex(m.track)
                 self.m_start.setValue(m.start)
                 self.m_in.setValue(m.src_in)
                 self.m_dur.setValue(m.dur)
@@ -376,11 +708,14 @@ class Inspector(QStackedWidget):
                 self.m_fin.setValue(m.fade_in)
                 self.m_fout.setValue(m.fade_out)
                 self.m_duck.setChecked(m.duck)
+                self.m_den.setChecked(m.denoise)
                 self.setCurrentIndex(3)
             else:
                 self.preset.setCurrentText(p.preset)
+                self.loud.setChecked(p.loudness)
                 self.info.setText(f"{p.width} × {p.height}, {p.fps} frames a second · length {tc(p.duration)} · "
-                                  f"{len(p.clips)} clips, {len(p.texts)} titles, {len(p.music)} music")
+                                  f"{len(p.clips)} clips, {len(p.overlays)} overlays, {len(p.texts)} titles, "
+                                  f"{len(p.music)} sounds, {len(p.markers)} markers")
                 self.setCurrentIndex(0)
         finally:
             self.loading = False
@@ -396,14 +731,20 @@ class Inspector(QStackedWidget):
         self.win.preview_shape()
         self.win.edited()
 
+    def _set_loud(self, on):
+        if self.loading:
+            return
+        self.win.snap(("loud",))
+        self.win.p.loudness = bool(on)
+        self.win.edited()
+
     def _clip_changed(self, *_):
         if self.loading:
             return
-        kind, i = self.win.tl.sel
-        if kind != "clip":
+        k, c = self.item()
+        if k not in ("clip", "ov"):
             return
-        self.win.snap(("clip", i))
-        c = self.win.p.clips[i]
+        self.win.snap((k, self.win.tl.sel[1]))
         c.src_in = min(self.c_in.value(), self.c_out.value() - 0.1)
         c.src_out = max(self.c_out.value(), c.src_in + 0.1)
         if c.kind == "video" and c.src_len:
@@ -412,53 +753,107 @@ class Inspector(QStackedWidget):
         c.volume = self.c_vol.value() / 100
         c.muted = self.c_mute.isChecked()
         c.fade_in, c.fade_out = self.c_fin.value(), self.c_fout.value()
-        c.fit = "fill" if self.c_fit.currentIndex() == 1 else "fit"
+        e = c.effects
+        e.update(reverse=self.c_rev.isChecked(), denoise=self.c_den.isChecked(), brightness=self.e_bright.value(),
+                 contrast=self.e_contrast.value(), saturation=self.e_sat.value(), temperature=int(self.e_temp.value()),
+                 vignette=self.e_vig.value(), bw=self.e_bw.isChecked(), blur=self.e_blur.value(),
+                 sharpen=self.e_sharp.value())
+        if k == "clip":
+            c.fit = "fill" if self.c_fit.currentIndex() == 1 else "fit"
+            e["focus"] = self.c_focus.value() / 100
+            e["motion"] = self.c_motion.currentText()
+            c.transition = self.c_trans.currentText()
+            c.trans_dur = self.c_tdur.value()
+        else:
+            c.start = self.o_start.value()
+            c.track = self.o_track.currentIndex()
+            c.x, c.y = self.o_x.value(), self.o_y.value()
+            c.scale = self.o_scale.value() / 100
+            c.rotation = self.o_rot.value()
+            c.opacity = self.o_op.value() / 100
+            c.key_green = self.o_key.isChecked()
+        self.win.edited()
+
+    def _place(self, idx):
+        k, o = self.item()
+        if k != "ov" or idx == 0:
+            return
+        spots = {1: (0.22, 0.22, 0.35), 2: (0.78, 0.22, 0.35), 3: (0.22, 0.78, 0.35), 4: (0.78, 0.78, 0.35),
+                 5: (0.5, 0.5, 0.5), 6: (0.5, 0.5, 1.0)}
+        x, y, s = spots[idx]
+        self.win.snap(("place", time.time()))
+        o.x, o.y, o.scale = x, y, s
+        self.show_for("ov", self.win.tl.sel[1])
+        self.win.edited()
+
+    def _reset_look(self):
+        k, c = self.item()
+        if k not in ("clip", "ov"):
+            return
+        self.win.snap(("reset", time.time()))
+        for key in ("brightness", "contrast", "saturation", "temperature", "vignette", "bw", "blur", "sharpen"):
+            c.effects[key] = model.EFFECTS[key]
+        self.show_for(k, self.win.tl.sel[1])
         self.win.edited()
 
     def _text_changed(self, *_):
         if self.loading:
             return
-        kind, i = self.win.tl.sel
-        if kind != "text":
+        k, t = self.item()
+        if k != "text":
             return
-        self.win.snap(("text", i))
-        t = self.win.p.texts[i]
+        self.win.snap(("text", self.win.tl.sel[1]))
         t.text = self.t_text.toPlainText()
         t.start, t.dur = self.t_start.value(), self.t_dur.value()
         t.size = self.t_size.value() / 100
         t.y = (0.85, 0.5, 0.15)[self.t_pos.currentIndex()]
+        t.align = "left" if self.t_align.currentIndex() == 1 else "center"
+        if t.align == "left" and t.x > 0.3:
+            t.x = 0.06
+        elif t.align == "center":
+            t.x = 0.5
+        t.anim = self.t_anim.currentText()
+        t.font = self.t_font.currentFont().family()
         t.box, t.bold = self.t_box.isChecked(), self.t_bold.isChecked()
         self.win.edited()
 
-    def _pick_color(self):
-        kind, i = self.win.tl.sel
-        if kind != "text":
+    def _template(self, idx):
+        k, t = self.item()
+        if k != "text" or idx == 0:
             return
-        t = self.win.p.texts[i]
+        self.win.snap(("tpl", time.time()))
+        t.__dict__.update(model.TITLE_TEMPLATES[self.t_tpl.currentText()])
+        self.show_for("text", self.win.tl.sel[1])
+        self.win.edited()
+
+    def _pick_color(self):
+        k, t = self.item()
+        if k != "text":
+            return
         c = QColorDialog.getColor(QColor(t.color), self, "Title colour")
         if c.isValid():
-            self.win.snap(("text-color", i))
+            self.win.snap(("text-color", time.time()))
             t.color = c.name()
             self.win.edited()
 
     def _music_changed(self, *_):
         if self.loading:
             return
-        kind, i = self.win.tl.sel
-        if kind != "music":
+        k, m = self.item()
+        if k != "music":
             return
-        self.win.snap(("music", i))
-        m = self.win.p.music[i]
+        self.win.snap(("music", self.win.tl.sel[1]))
+        m.track = self.m_track.currentIndex()
         m.start, m.src_in, m.dur = self.m_start.value(), self.m_in.value(), self.m_dur.value()
         m.volume = self.m_vol.value() / 100
         m.fade_in, m.fade_out = self.m_fin.value(), self.m_fout.value()
-        m.duck = self.m_duck.isChecked()
+        m.duck, m.denoise = self.m_duck.isChecked(), self.m_den.isChecked()
         self.win.edited()
 
 
 # ------------------------------------------------------------------------------------------------ preview --
 class Preview(QGraphicsView):
-    """the picture at the playhead: the video (Qt Multimedia), a picture clip, and the titles on top"""
+    """the picture at the playhead: the video (Qt Multimedia) while playing; the exact export picture when paused"""
 
     def __init__(self):
         super().__init__()
@@ -474,9 +869,14 @@ class Preview(QGraphicsView):
         self.still = QGraphicsPixmapItem()
         self.still.setTransformationMode(Qt.SmoothTransformation)
         self.scene_.addItem(self.still)
+        self.overlays = []
         self.titles = QGraphicsPixmapItem()
-        self.titles.setZValue(10)
+        self.titles.setZValue(30)                # over the exact paused picture too
         self.scene_.addItem(self.titles)
+        self.exact = QGraphicsPixmapItem()
+        self.exact.setZValue(20)
+        self.exact.setTransformationMode(Qt.SmoothTransformation)
+        self.scene_.addItem(self.exact)
         self.set_shape(1920, 1080)
 
     def set_shape(self, w, h):
@@ -485,6 +885,7 @@ class Preview(QGraphicsView):
         self.frame.setRect(0, 0, w, h)
         self.video.setSize(QRectF(0, 0, w, h).size())
         self.video.setAspectRatioMode(Qt.KeepAspectRatio)
+        self.exact.hide()
         self.fit()
 
     def set_fill(self, fill):
@@ -506,6 +907,33 @@ class Preview(QGraphicsView):
         self.still.hide()
         self.video.show()
 
+    def show_overlays(self, items, pixmap_of):
+        """overlays while playing: their picture at the right place (the exact look shows when paused)"""
+        for it in self.overlays:
+            self.scene_.removeItem(it)
+        self.overlays = []
+        for o in sorted(items, key=lambda x: x.track):
+            pm = pixmap_of(o)
+            if pm is None or pm.isNull():
+                continue
+            w = self.W * o.scale
+            pm = pm.scaledToWidth(max(2, int(w)), Qt.SmoothTransformation)
+            gi = QGraphicsPixmapItem(pm)
+            gi.setZValue(5 + o.track)
+            gi.setOpacity(o.opacity)
+            gi.setTransformOriginPoint(pm.width() / 2, pm.height() / 2)
+            gi.setRotation(o.rotation)
+            gi.setPos(self.W * o.x - pm.width() / 2, self.H * o.y - pm.height() / 2)
+            self.scene_.addItem(gi)
+            self.overlays.append(gi)
+
+    def show_exact(self, png):
+        pm = QPixmap(png)
+        if pm.isNull():
+            return
+        self.exact.setPixmap(pm.scaled(self.W, self.H, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        self.exact.show()
+
     def fit(self):
         self.fitInView(self.scene_.sceneRect(), Qt.KeepAspectRatio)
 
@@ -521,8 +949,8 @@ class Main(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.icon = ui.app_icon(HERE, SLUG)
         self.setWindowIcon(self.icon)
-        ui.fit_window(self, 1320, 820)
-        self.setMinimumSize(820, 560)
+        ui.fit_window(self, 1360, 860)
+        self.setMinimumSize(860, 600)
         self.setAcceptDrops(True)
         self.p = model.Project()
         self.saved_json = self.p.to_json()
@@ -531,9 +959,13 @@ class Main(QMainWindow):
         self.cur_clip = None              # id of the clip loaded in the player
         self.cur_music = None
         self.title_key = None
+        self.ov_key = None
+        self.frame_gen = 0
+        self.ov_pix = {}                  # overlay id -> QPixmap for the playing preview
         self.br = Bridge()
         self.br.thumb.connect(self._got_thumb)
         self.br.wave.connect(self._got_wave)
+        self.br.frame.connect(self._got_frame)
 
         self.player = QMediaPlayer(self)
         self.music_player = QMediaPlayer(self)
@@ -546,6 +978,7 @@ class Main(QMainWindow):
             self.music_player.setAudioOutput(self.music_audio)
         self.preview = Preview()
         self.player.setVideoOutput(self.preview.video)
+        self.exact_timer = QTimer(self, singleShot=True, interval=220, timeout=self._exact_frame)
 
         self.tl = Timeline(self.p)
         self.tl.seek.connect(self.seek)
@@ -556,10 +989,12 @@ class Main(QMainWindow):
         self.inspector = Inspector(self)
         self.bin = QListWidget()
         self.bin.setIconSize(QSize(96, 54))
-        self.bin.setToolTip("Your media. Double-click to add it at the playhead.")
+        self.bin.setToolTip("Your media. Double-click to add it at the playhead; right-click for more.")
         self.bin.itemDoubleClicked.connect(lambda it: self.add_files([it.data(Qt.UserRole)]))
+        self.bin.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.bin.customContextMenuRequested.connect(self._bin_menu)
 
-        # ---- layout: media | preview + transport | settings ; timeline below
+        # ---- layout: media | preview + transport | settings ; tools + timeline below
         self.start = ui.StartScreen("Edit videos for YouTube, TikTok, Instagram and Facebook",
                                     [("Import media …", "open", self.import_media, True),
                                      ("Open project …", "folder", self.open_project, False)],
@@ -587,6 +1022,13 @@ class Main(QMainWindow):
                 transport.addWidget(self.play_btn)
         transport.addWidget(self.time_lbl)
         transport.addStretch(1)
+        self.snap_btn = QToolButton()
+        self.snap_btn.setText("Snap")
+        self.snap_btn.setCheckable(True)
+        self.snap_btn.setChecked(True)
+        self.snap_btn.setToolTip("Edges snap to the playhead, cuts and markers")
+        self.snap_btn.toggled.connect(lambda on: setattr(self.tl, "snapping", on))
+        transport.addWidget(self.snap_btn)
         self.zoom = QSlider(Qt.Horizontal)
         self.zoom.setRange(2, 400)
         self.zoom.setValue(60)
@@ -605,9 +1047,13 @@ class Main(QMainWindow):
         tools = QHBoxLayout()
         tools.setContentsMargins(8, 6, 8, 6)
         for text, tip, fn in (("Import", "Add videos, pictures or music (Ctrl+I)", self.import_media),
+                              ("Overlay", "Picture in picture, logo or green-screen video on V2 (O)", self.add_overlay),
                               ("Title", "Add a title at the playhead (T)", self.add_title),
-                              ("Music", "Add background music at the playhead", self.add_music),
+                              ("Music", "Background music on A1", self.add_music),
+                              ("Voice", "A voice-over on A2", self.add_voice),
+                              ("Captions", "Auto captions from what people say (offline)", self.auto_captions),
                               ("Cut", "Cut the clip at the playhead (S)", self.split),
+                              ("Marker", "Set a marker at the playhead (M)", self.add_marker),
                               ("Remove", "Remove the selected item (Delete)", self.delete),
                               ("Undo", "Undo (Ctrl+Z)", self.undo), ("Redo", "Redo (Ctrl+Y)", self.redo)):
             b = QPushButton(text)
@@ -631,7 +1077,7 @@ class Main(QMainWindow):
         top.addWidget(mid)
         top.addWidget(self.inspector)
         top.setStretchFactor(1, 1)
-        top.setSizes([200, 800, 280])
+        top.setSizes([200, 820, 310])
         vsplit = QSplitter(Qt.Vertical)
         vsplit.addWidget(top)
         tlw = QWidget()
@@ -642,7 +1088,7 @@ class Main(QMainWindow):
         tv.addWidget(self.tl, 1)
         vsplit.addWidget(tlw)
         vsplit.setStretchFactor(0, 3)
-        vsplit.setStretchFactor(1, 1)
+        vsplit.setStretchFactor(1, 2)
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -658,7 +1104,7 @@ class Main(QMainWindow):
         self.tick = QTimer(self, interval=33, timeout=self._tick)
         self.inspector.show_for("", -1)
         self.preview_shape()
-        geo = QSettings("Digonto", "Video").value("geometry")
+        geo = settings().value("geometry")
         if geo:
             try:
                 self.restoreGeometry(geo)
@@ -686,6 +1132,7 @@ class Main(QMainWindow):
         fm.addSeparator()
         act(fm, "Import media …", self.import_media, "Ctrl+I")
         act(fm, "Export video …", self.export, "Ctrl+E")
+        act(fm, "Save this frame as picture …", self.save_frame, "Ctrl+Shift+E")
         fm.addSeparator()
         act(fm, "Exit", self.close, "Ctrl+Q")
         em = mb.addMenu("Edit")
@@ -693,17 +1140,31 @@ class Main(QMainWindow):
         act(em, "Redo", self.redo, "Ctrl+Y")
         em.addSeparator()
         act(em, "Cut clip at playhead", self.split, "S")
+        act(em, "Freeze frame here", self.freeze_frame, "Shift+F")
         act(em, "Duplicate", self.duplicate, "Ctrl+D")
         act(em, "Remove", self.delete, "Delete")
         em.addSeparator()
+        act(em, "Add overlay (picture in picture, logo) …", self.add_overlay, "O")
         act(em, "Add title", self.add_title, "T")
         act(em, "Add music …", self.add_music)
+        act(em, "Add voice-over …", self.add_voice)
+        em.addSeparator()
+        act(em, "Set marker", self.add_marker, "M")
+        act(em, "Remove markers", self.clear_markers)
+        cm = mb.addMenu("Captions")
+        act(cm, "Auto captions (from speech) …", self.auto_captions, "Ctrl+Shift+C")
+        act(cm, "Import captions (.srt) …", self.import_srt)
+        act(cm, "Export captions (.srt) …", self.export_srt)
+        cm.addSeparator()
+        act(cm, "Speech model …", self.model_info)
         vm = mb.addMenu("View")
         act(vm, "Play / pause", self.toggle, "Space")
         act(vm, "To the start", lambda: self.seek(0), "Home")
         act(vm, "To the end", lambda: self.seek(self.p.duration), "End")
         act(vm, "Next frame", lambda: self.step(1), "Right")
         act(vm, "Previous frame", lambda: self.step(-1), "Left")
+        act(vm, "Next marker or cut", lambda: self.jump(1), "Shift+Right")
+        act(vm, "Previous marker or cut", lambda: self.jump(-1), "Shift+Left")
         vm.addSeparator()
         act(vm, "Show the whole timeline", self.tl.fit_all, "Ctrl+0")
         act(vm, "Zoom in", lambda: self.zoom.setValue(int(self.zoom.value() * 1.3) + 1), "Ctrl+=")
@@ -711,8 +1172,10 @@ class Main(QMainWindow):
         ui.install_help_menu(self, APP_NAME, self.about)
 
     def about(self):
-        html = ("<p>Easy video editing for content creators: clips and pictures on a timeline, cut and trim, titles, "
-                "background music that gets quieter while people talk, speed and fades.</p>"
+        html = ("<p>Easy video editing for content creators, like the basics of Premiere: main track with cuts and "
+                "transitions, overlays (picture in picture, logo, green screen), titles with templates, music and "
+                "voice-over that get quieter while people talk, colour, effects, motion, speed and reverse, "
+                "markers, and auto captions made on your computer.</p>"
                 "<p>Export in the right size for YouTube, Shorts, TikTok, Instagram, Facebook and X, then open the "
                 "upload page. Works offline; the video is made with ffmpeg on your computer.</p>")
         fr = getattr(ui, "_dg_frame", None)
@@ -756,6 +1219,7 @@ class Main(QMainWindow):
     def preview_shape(self):
         self.preview.set_shape(self.p.width, self.p.height)
         self.title_key = None
+        self.ov_key = None
         self.show_at(self.tl.head)
 
     def _selected(self, kind, i):
@@ -764,11 +1228,24 @@ class Main(QMainWindow):
 
     # ---- media in
     def import_media(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Import media", QSettings("Digonto", "Video").value(
+        files, _ = QFileDialog.getOpenFileNames(self, "Import media", settings().value(
             "import_dir", os.path.expanduser("~")), MEDIA_FILTER)
         if files:
-            QSettings("Digonto", "Video").setValue("import_dir", os.path.dirname(files[0]))
+            settings().setValue("import_dir", os.path.dirname(files[0]))
             self.add_files(files)
+
+    def _bin_menu(self, pos):
+        it = self.bin.itemAt(pos)
+        if it is None:
+            return
+        f = it.data(Qt.UserRole)
+        m = QMenu(self)
+        m.addAction("Add to the main track (V1)", lambda: self.add_files([f]))
+        if kind_of(f) != "audio":
+            m.addAction("Add as overlay (V2)", lambda: self.add_files([f], where="overlay"))
+        m.addAction("Add its sound as music (A1)", lambda: self.add_files([f], where="music"))
+        m.addAction("Add its sound as voice (A2)", lambda: self.add_files([f], where="voice"))
+        m.exec(self.bin.mapToGlobal(pos))
 
     def open_paths(self, paths):
         projects = [x for x in paths if x.lower().endswith(PROJECT_EXT)]
@@ -784,11 +1261,10 @@ class Main(QMainWindow):
         else:
             self.add_files([path])
 
-    def add_files(self, files):
+    def add_files(self, files, where="auto"):
+        """where: auto (pictures and videos to V1 at the playhead, sound to A1), overlay, music, voice"""
         bad = []
         added = 0
-        kind, i = self.tl.sel
-        pos = i + 1 if kind == "clip" and i >= 0 else len(self.p.clips)
         for f in files:
             try:
                 info = media.probe(f)
@@ -797,25 +1273,46 @@ class Main(QMainWindow):
                 continue
             self._to_bin(f, info)
             k = kind_of(f)
-            if k == "audio" or (not info.has_video and info.has_audio):
-                self.snap(("add", time.time()))
-                m = model.MusicItem(f, start=self.tl.head, src_in=0.0,
-                                    dur=max(1.0, min(info.duration, max(self.p.duration - self.tl.head, 5.0))
-                                            if self.p.clips else info.duration))
+            still = k == "image" or (info.has_video and info.duration < 0.2)
+            self.snap(("add", time.time()))
+            if where in ("music", "voice") or (where == "auto" and (k == "audio" or not info.has_video)):
+                if not info.has_audio:
+                    bad.append(f"{os.path.basename(f)}: no sound in this file")
+                    continue
+                room = max(self.p.duration - self.tl.head, 5.0) if self.p.clips else info.duration
+                m = model.MusicItem(f, start=self.tl.head, src_in=0.0, dur=max(1.0, min(info.duration, room)))
+                m.src_len = info.duration
+                if where == "voice":
+                    m.track, m.volume, m.fade_in, m.fade_out, m.duck = 1, 1.0, 0.0, 0.3, False
                 self.p.music.append(m)
                 self._load_wave(m)
+            elif where == "overlay":
+                o = model.Overlay(f, 0.0, STILL_SECONDS if still else info.duration, "image" if still else "video",
+                                  info.has_audio, (info.width, info.height))
+                o.start = self.tl.head
+                if not still:
+                    o.src_len = info.duration
+                    o.src_out = min(info.duration, max(1.0, (self.p.duration - self.tl.head) or info.duration))
+                self.p.overlays.append(o)
+                self._load_thumb(o)
+                self.tl.sel = ("ov", len(self.p.overlays) - 1)
             else:
-                self.snap(("add", time.time()))
-                if k == "image" or info.duration < 0.2:
+                if still:
                     c = model.Clip(f, 0.0, STILL_SECONDS, "image", False, (info.width, info.height))
                 else:
                     c = model.Clip(f, 0.0, info.duration, "video", info.has_audio, (info.width, info.height))
                     c.src_len = info.duration
-                self.p.clips.insert(pos, c)
-                pos += 1
+                at = self.tl.head if self.p.clips else 0.0
+                if self.p.clips and self.tl.head >= self.p.duration - 0.05:
+                    at = self.p.duration
+                idx = self.p.insert_clip(at, c)
                 if len(self.p.clips) == 1 and not self.p.path:          # first clip decides the shape
                     self._shape_from(info)
                 self._load_thumb(c)
+                for cc in self.p.clips:
+                    if cc.id not in self.tl.thumbs:
+                        self._load_thumb(cc)
+                self.tl.set_head(self.p.clip_starts()[idx] + c.length)
             added += 1
             ui.add_recent(SLUG, f)
         if added:
@@ -827,10 +1324,7 @@ class Main(QMainWindow):
 
     def _shape_from(self, info):
         """a phone video held upright starts an upright project (Shorts / TikTok / Reels)"""
-        if info.height > info.width:
-            name = "YouTube Shorts"
-        else:
-            name = "YouTube (1080p)"
+        name = "YouTube Shorts" if info.height > info.width else "YouTube (1080p)"
         self.p.preset = name
         self.p.width, self.p.height, self.p.fps = render.PRESETS[name][:3]
         self.preview_shape()
@@ -888,35 +1382,116 @@ class Main(QMainWindow):
         self.inspector.t_text.setFocus()
         self.inspector.t_text.selectAll()
 
-    def add_music(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Add music", QSettings("Digonto", "Video").value(
-            "import_dir", os.path.expanduser("~")), "Music and sound (" + " ".join("*" + e for e in model.AUDIO_EXT) + ")")
+    def add_overlay(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Add overlay (picture in picture, logo, green screen)",
+                                           settings().value("import_dir", os.path.expanduser("~")), VISUAL_FILTER)
         if f:
-            self.add_files([f])
+            self.add_files([f], where="overlay")
+
+    def add_music(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Add music", settings().value(
+            "import_dir", os.path.expanduser("~")), SOUND_FILTER)
+        if f:
+            self.add_files([f], where="music")
+
+    def add_voice(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Add a voice-over", settings().value(
+            "import_dir", os.path.expanduser("~")), SOUND_FILTER)
+        if f:
+            self.add_files([f], where="voice")
 
     def split(self):
         if self.p.split(self.tl.head):
             self._snap_key = None
-            i, c, _ = self.p.clip_at(self.tl.head)
-            if c is not None:
-                self._load_thumb(c)
+            for c in self.p.clips:
+                if c.id not in self.tl.thumbs:
+                    self._load_thumb(c)
             self.edited()
         else:
             self.toast("Move the playhead onto a clip first (not at its very start or end).")
 
+    def add_marker(self):
+        if self.p.add_marker(self.tl.head):
+            self._snap_key = None
+            self.edited()
+
+    def clear_markers(self):
+        if self.p.markers:
+            self.p.snapshot()
+            self.p.markers = []
+            self._snap_key = None
+            self.edited()
+
+    def jump(self, d):
+        pts = sorted(set(self.p.markers + self.p.clip_starts() + [self.p.duration]))
+        t = self.tl.head
+        nxt = [x for x in pts if x > t + 1e-3] if d > 0 else [x for x in pts if x < t - 1e-3]
+        if nxt:
+            self.seek(nxt[0] if d > 0 else nxt[-1])
+
+    def freeze_frame(self):
+        """a still of the frame at the playhead, put in for 2 seconds (like Premiere's freeze frame)"""
+        i, c, _ = self.p.clip_at(self.tl.head)
+        if c is None:
+            self.toast("Move the playhead onto a clip first.")
+            return
+        self.pause()
+        png = os.path.join(frames_dir(), f"freeze-{time.strftime('%Y%m%d-%H%M%S')}.png")
+        if not self._render_frame(png, full=True):
+            self.toast("The frame could not be made.")
+            return
+        self.p.snapshot()
+        self._snap_key = None
+        still = model.Clip(png, 0.0, FREEZE_SECONDS, "image", False, (self.p.width, self.p.height))
+        still.fit = "fill"
+        idx = self.p.insert_clip(self.tl.head, still)
+        self._load_thumb(still)
+        for cc in self.p.clips:
+            if cc.id not in self.tl.thumbs:
+                self._load_thumb(cc)
+        self.tl.sel = ("clip", idx)
+        self.edited()
+        self.toast(f"Freeze frame added ({FREEZE_SECONDS:g} s)")
+
+    def _render_frame(self, png, full=False):
+        """the exact picture at the playhead, made with the export engine (titles hidden from the frame)"""
+        try:
+            saved, self.p.texts = self.p.texts, []
+            try:
+                return render.frame(self.p, self.tl.head, png, half=not full)
+            finally:
+                self.p.texts = saved
+        except Exception:  # noqa: BLE001
+            return False
+
+    def save_frame(self):
+        if not self.p.clips:
+            return
+        self.pause()
+        f, _ = QFileDialog.getSaveFileName(self, "Save this frame as picture", os.path.join(
+            frames_dir(), f"frame-{tc(self.tl.head).replace(':', '-')}.png"), "PNG picture (*.png);;JPEG (*.jpg)")
+        if not f:
+            return
+        ok = render.frame(self.p, self.tl.head, f)
+        self.toast("Frame saved" if ok else "The frame could not be saved.")
+
     def duplicate(self):
         kind, i = self.tl.sel
-        import copy
         if kind == "clip":
             self.p.snapshot()
-            d = copy.deepcopy(self.p.clips[i].to_dict())
-            c = model.Clip.from_dict(d)
+            c = model.Clip.from_dict(self.p.clips[i].to_dict())
             c.id = model.new_id()
             self.p.clips.insert(i + 1, c)
             self.tl.thumbs[c.id] = self.tl.thumbs.get(self.p.clips[i].id)
+        elif kind == "ov":
+            self.p.snapshot()
+            o = model.Overlay.from_dict(self.p.overlays[i].to_dict())
+            o.id, o.start = model.new_id(), o.start + o.length
+            self.p.overlays.append(o)
+            self.tl.thumbs[o.id] = self.tl.thumbs.get(self.p.overlays[i].id)
         elif kind == "text":
             self.p.snapshot()
-            t = model.TextItem.from_dict(copy.deepcopy(self.p.texts[i].to_dict()))
+            t = model.TextItem.from_dict(dict(self.p.texts[i].to_dict()))
             t.id, t.start = model.new_id(), t.start + t.dur
             self.p.texts.append(t)
         else:
@@ -928,12 +1503,9 @@ class Main(QMainWindow):
         kind, i = self.tl.sel
         if kind == "clip":
             self.p.delete_clip(i)
-        elif kind == "text" and 0 <= i < len(self.p.texts):
+        elif kind in ("ov", "text", "music") and 0 <= i < len(self.tl.items(kind)):
             self.p.snapshot()
-            del self.p.texts[i]
-        elif kind == "music" and 0 <= i < len(self.p.music):
-            self.p.snapshot()
-            del self.p.music[i]
+            del self.tl.items(kind)[i]
         else:
             return
         self._snap_key = None
@@ -952,12 +1524,78 @@ class Main(QMainWindow):
     def _after_history(self):
         self._snap_key = None
         self.tl.sel = ("", -1)
-        for c in self.p.clips:
+        for c in self.p.clips + self.p.overlays:
             if c.id not in self.tl.thumbs:
                 self._load_thumb(c)
+        for m in self.p.music:
+            if m.id not in self.tl.waves:
+                self._load_wave(m)
         self.inspector.show_for("", -1)
         self.preview_shape()
         self.edited()
+
+    # ---- captions
+    def auto_captions(self):
+        if not self.p.clips:
+            QMessageBox.information(self, "Auto captions", "Add a video with people talking first.")
+            return
+        self.pause()
+        CaptionsDialog(self).exec()
+
+    def add_captions(self, segments, template="Subtitle", replace=True):
+        self.p.snapshot()
+        self._snap_key = None
+        if replace:
+            self.p.texts = [t for t in self.p.texts if not getattr(t, "caption", False)]
+        for a, b, text in segments:
+            t = self.p.add_caption(a, b, text, template)
+            t.caption = True
+        self.edited()
+        self.toast(f"{len(segments)} captions added on the Titles track")
+
+    def import_srt(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Import captions", os.path.expanduser("~"), "Subtitles (*.srt)")
+        if not f:
+            return
+        try:
+            with open(f, encoding="utf-8-sig", errors="replace") as fh:
+                text = fh.read()
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return
+        self.p.snapshot()
+        self._snap_key = None
+        n = self.p.import_srt(text)
+        self.edited()
+        self.toast(f"{n} captions imported")
+
+    def export_srt(self):
+        if not self.p.texts:
+            QMessageBox.information(self, APP_NAME, "There are no titles or captions to save.")
+            return
+        base = os.path.splitext(self.p.path)[0] if self.p.path else os.path.join(os.path.expanduser("~"), "captions")
+        f, _ = QFileDialog.getSaveFileName(self, "Export captions", base + ".srt", "Subtitles (*.srt)")
+        if f:
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(self.p.export_srt())
+            self.toast("Captions saved - upload the .srt next to the video on YouTube")
+
+    def model_info(self):
+        p = captions.model_path()
+        if not captions.engine_ok():
+            QMessageBox.information(self, "Speech model", "Auto captions are not available on this computer type.")
+            return
+        if captions.have_model():
+            r = QMessageBox.question(self, "Speech model", f"The speech model is installed ({captions.MODEL['size'] // 1048576} "
+                                     f"MB):\n{p}\n\nRemove it to free the space? (It is downloaded again when needed.)")
+            if r == QMessageBox.Yes:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        else:
+            QMessageBox.information(self, "Speech model", "The speech model is not downloaded yet. It is downloaded "
+                                    f"once ({captions.MODEL['size'] // 1048576} MB) the first time you make auto captions.")
 
     # ---- playback
     def _zoom(self, v):
@@ -971,6 +1609,7 @@ class Main(QMainWindow):
             if self.tl.head >= self.p.duration - 0.05:
                 self.seek(0)
             self.playing = True
+            self.preview.exact.hide()
             self.play_btn.setText("⏸")
             self._t0, self._h0 = time.monotonic(), self.tl.head
             self.cur_clip = None
@@ -979,11 +1618,14 @@ class Main(QMainWindow):
             self.tick.start()
 
     def pause(self):
+        was = self.playing
         self.playing = False
         self.play_btn.setText("▶")
         self.tick.stop()
         self.player.pause()
         self.music_player.pause()
+        if was:
+            self.exact_timer.start()
 
     def step(self, n):
         self.pause()
@@ -1012,8 +1654,21 @@ class Main(QMainWindow):
         self.show_at(t, live=True)
         self.update_title()
 
+    def _ov_pixmap(self, o):
+        pm = self.ov_pix.get(o.id)
+        if pm is None:
+            if o.kind == "image":
+                pm = QPixmap(o.src)
+            else:
+                png = media.thumbnail(o.src, o.src_in + 0.3, 360)
+                pm = QPixmap()
+                if png:
+                    pm.loadFromData(png)
+            self.ov_pix[o.id] = pm
+        return pm
+
     def show_at(self, t, live=False):
-        """put the right clip, music and titles on the preview for time t"""
+        """put the right clip, overlays, music and titles on the preview for time t"""
         i, c, into = self.p.clip_at(t)
         if c is None:
             self.player.stop()
@@ -1025,7 +1680,7 @@ class Main(QMainWindow):
                 self.preview.show_still(c.src, c.fit == "fill")
                 self.cur_clip = c.id
         else:
-            src_t = c.src_in + into * c.speed
+            src_t = (c.src_out - into * c.speed) if c.effects.get("reverse") else (c.src_in + into * c.speed)
             if self.cur_clip != c.id:
                 self.preview.show_video()
                 self.preview.set_fill(c.fit == "fill")
@@ -1035,14 +1690,20 @@ class Main(QMainWindow):
                     self.audio.setVolume(0 if c.muted else min(1.0, c.volume))
                 self.cur_clip = c.id
                 self.player.setPosition(int(src_t * 1000))
-                (self.player.play if live else self.player.pause)()
-            elif not live:
+                (self.player.play if live and not c.effects.get("reverse") else self.player.pause)()
+            elif not live or c.effects.get("reverse"):
                 self.player.setPosition(int(src_t * 1000))
             elif abs(self.player.position() / 1000 - src_t) > 0.4:         # drifted (slow disk): catch up
                 self.player.setPosition(int(src_t * 1000))
-        # music (only while playing)
+        # overlays
+        on = [o for o in self.p.overlays if o.start <= t < o.start + o.length]
+        key = tuple((o.id, o.x, o.y, o.scale, o.rotation, o.opacity, o.track) for o in on) + (self.p.width, self.p.height)
+        if key != self.ov_key:
+            self.ov_key = key
+            self.preview.show_overlays(on, self._ov_pixmap)
+        # music and voice (only while playing; one at a time in the preview, all of them in the export)
         if live:
-            m = next((m for m in self.p.music if m.start <= t < m.start + m.dur), None)
+            m = next((m for m in sorted(self.p.music, key=lambda x: -x.track) if m.start <= t < m.start + m.dur), None)
             if m is None:
                 if self.cur_music:
                     self.music_player.stop()
@@ -1055,18 +1716,44 @@ class Main(QMainWindow):
                 self.music_player.play()
                 self.cur_music = m.id
         # titles
-        on = tuple((k, x.text, x.size, x.y, x.color, x.box, x.bold) for k, x in enumerate(self.p.texts)
-                   if x.start <= t < x.start + x.dur and x.text.strip())
-        key = (on, self.p.width, self.p.height)
+        on_t = tuple((k, x.text, x.size, x.x, x.y, x.color, x.box, x.bold, x.font, x.align)
+                     for k, x in enumerate(self.p.texts) if x.start <= t < x.start + x.dur and x.text.strip())
+        key = (on_t, self.p.width, self.p.height)
         if key != self.title_key:
             self.title_key = key
-            self._draw_titles([self.p.texts[k[0]] for k in on])
+            self._draw_titles([self.p.texts[k[0]] for k in on_t])
+        if not live:
+            self.preview.exact.hide()
+            self.exact_timer.start()
+
+    def _exact_frame(self):
+        """paused: replace the quick preview by the exact picture of the export (colour, effects, overlays)"""
+        if self.playing or not self.p.clips:
+            return
+        self.frame_gen += 1
+        gen, t = self.frame_gen, self.tl.head
+        path = os.path.join(tempfile.gettempdir(), f"digonto-video-preview-{os.getpid()}-{gen % 4}.png")
+        proj = model.Project()
+        proj._load(__import__("json").loads(self.p.to_json()))
+        proj.texts = []                      # the titles are drawn by the quick preview on top
+
+        def work():
+            try:
+                ok = render.frame(proj, t, path, half=True)
+            except Exception:  # noqa: BLE001
+                ok = False
+            if ok:
+                self.br.frame.emit(gen, path)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _got_frame(self, gen, path):
+        if gen == self.frame_gen and not self.playing:
+            self.preview.show_exact(path)
 
     def _draw_titles(self, items):
         if not items:
             self.preview.titles.hide()
             return
-        import tempfile
         from PySide6.QtGui import QPainter
         W, H = self.p.width // 2, self.p.height // 2           # half size is plenty for the preview
         img = QPixmap(W, H)
@@ -1105,9 +1792,10 @@ class Main(QMainWindow):
         self.tl.sel = ("", -1)
         self.tl.thumbs.clear()
         self.tl.waves.clear()
+        self.ov_pix.clear()
         self.tl.head = 0.0
         self.saved_json = p.to_json()
-        for c in p.clips:
+        for c in p.clips + p.overlays:
             self._load_thumb(c)
         for m in p.music:
             self._load_wave(m)
@@ -1184,7 +1872,7 @@ class Main(QMainWindow):
         if not self.maybe_save():
             e.ignore()
             return
-        QSettings("Digonto", "Video").setValue("geometry", self.saveGeometry())
+        settings().setValue("geometry", self.saveGeometry())
         self.pause()
         super().closeEvent(e)
 

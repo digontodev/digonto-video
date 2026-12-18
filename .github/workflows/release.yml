@@ -19,7 +19,32 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Libraries
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q espeak-ng libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.txt
+      - name: Export test (cuts, speed, fades, titles, music, sizes)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tests/test_export.py
+      - name: Auto captions test with a real speech model
+        run: |
+          curl -fL --retry 5 -o /tmp/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+          echo "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  /tmp/ggml-base.bin" | sha256sum -c
+          espeak-ng -s 140 -w /tmp/speech.wav "Hello world. This is a test of automatic captions in Digonto Video."
+          WHISPER_MODEL=/tmp/ggml-base.bin python tests/test_captions.py /tmp/speech.wav
+          curl -fsIL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin | grep -iE "(content-length|x-linked-size): 574041195"
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
