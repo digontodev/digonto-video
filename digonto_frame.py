@@ -24,7 +24,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QIcon, QLinea
                            QRegion,
                            QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                               QMenu, QMenuBar, QPushButton, QSizePolicy, QStyledItemDelegate, QTextBrowser, QVBoxLayout,
+                               QMenu, QMenuBar, QProxyStyle, QPushButton, QSizePolicy, QStyledItemDelegate, QTextBrowser, QVBoxLayout,
                                QWidget)
 
 # ------------------------------------------------------------------------------------------------ colours --
@@ -460,30 +460,36 @@ def _glass_rgba(alpha):
 
 class _GlassPopups(QObject):
     """menus get our glass with a 4 px rim; plain dialogs (messages, questions, inputs) become small glass windows
-    with a 2 px rim and their title on top. File pickers and dialogs that draw themselves are left alone."""
+    with a 2 px rim and their title on top. File pickers and dialogs that draw themselves are left alone.
+    Speed: this filter sits only on the menus and dialogs themselves (see _PopupStyle), never on the whole
+    program, so ordinary widgets pay nothing for it."""
+
+    def hook(self, obj):
+        if isinstance(obj, QMenu):
+            if obj.property("_dg_glass"):
+                return
+            obj.setProperty("_dg_glass", True)
+            obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+            obj.setAttribute(Qt.WA_TranslucentBackground, True)
+        elif isinstance(obj, QDialog) and not isinstance(obj, QFileDialog):
+            if obj.property("_dg_glass") or (obj.windowFlags() & Qt.FramelessWindowHint):
+                return
+            obj.setProperty("_dg_glass", True)
+            obj.setProperty("_dg_dialog", True)
+            obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint)
+            obj.setAttribute(Qt.WA_TranslucentBackground, True)
+            obj.setStyleSheet(obj.styleSheet() + "\nQDialog, QMessageBox, QInputDialog, QProgressDialog"
+                              " { background: transparent; }")
+            m = obj.contentsMargins()
+            obj.setContentsMargins(m.left() + 6, m.top() + DIALOG_TITLE, m.right() + 6, m.bottom() + 6)
+        else:
+            return
+        obj.installEventFilter(self)
 
     def eventFilter(self, obj, ev):
         t = ev.type()
-        if t == QEvent.Polish:
-            if isinstance(obj, QMenu) and not obj.property("_dg_glass"):
-                obj.setProperty("_dg_glass", True)
-                obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
-                obj.setAttribute(Qt.WA_TranslucentBackground, True)
-            elif isinstance(obj, QDialog) and not isinstance(obj, QFileDialog) and not obj.property("_dg_glass") \
-                    and not (obj.windowFlags() & Qt.FramelessWindowHint):
-                obj.setProperty("_dg_glass", True)
-                obj.setProperty("_dg_dialog", True)
-                obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint)
-                obj.setAttribute(Qt.WA_TranslucentBackground, True)
-                obj.setStyleSheet(obj.styleSheet() + "\nQDialog, QMessageBox, QInputDialog, QProgressDialog"
-                                  " { background: transparent; }")
-                m = obj.contentsMargins()
-                obj.setContentsMargins(m.left() + 6, m.top() + DIALOG_TITLE, m.right() + 6, m.bottom() + 6)
-            return False
-        if not obj.property("_dg_glass") or not isinstance(obj, (QMenu, QDialog)):
-            return False
-        dialog = isinstance(obj, QDialog)
         if t == QEvent.Paint:
+            dialog = isinstance(obj, QDialog)
             rad = DIALOG_RADIUS if dialog else MENU_RADIUS
             p = QPainter(obj)
             p.setRenderHint(QPainter.Antialiasing)
@@ -501,16 +507,41 @@ class _GlassPopups(QObject):
                 p.drawText(QRectF(14, 4, obj.width() - 28, DIALOG_TITLE - 2), Qt.AlignCenter,
                            p.fontMetrics().elidedText(obj.windowTitle(), Qt.ElideRight, obj.width() - 40))
             p.end()
-        elif t == QEvent.MouseButtonPress and dialog and ev.button() == Qt.LeftButton and obj.windowHandle():
+        elif t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and isinstance(obj, QDialog) \
+                and obj.windowHandle():
             obj.windowHandle().startSystemMove()           # frameless: move it by any empty spot
             return True
         return False
 
 
+class _PopupStyle(QProxyStyle):
+    """Fusion with one extra step: when a widget is set up (polished, once), menus and dialogs get our glass and
+    their own small filter. Qt calls this from C++ only at set-up time - no Python on every event, unlike a
+    filter on the whole program (that made everything slower since the glass rim of 11 Dec)."""
+
+    def __init__(self, popups):
+        super().__init__("Fusion")
+        self._popups = popups
+
+    def polish(self, arg):
+        r = super().polish(arg)
+        if isinstance(arg, (QMenu, QDialog)):
+            self._popups.hook(arg)
+        elif isinstance(arg, QComboBox) and not arg.property("_fx"):
+            arg.setProperty("_fx", True)                   # styled lists need a styled delegate (see _ComboFix)
+            arg.setItemDelegate(QStyledItemDelegate(arg))
+        return r
+
+
 def _install_popups(app):
     if not hasattr(app, "_dg_popups"):
         app._dg_popups = _GlassPopups(app)
-        app.installEventFilter(app._dg_popups)
+    cur = app.style()
+    if getattr(app, "_dg_style_seen", None) is not cur:
+        # the program set a new style (setStyle("Fusion")): put ours back; it repolishes the open widgets
+        app._dg_style = _PopupStyle(app._dg_popups)
+        app.setStyle(app._dg_style)
+        app._dg_style_seen = app.style()
 
 
 class _ComboFix(QObject):
@@ -587,11 +618,11 @@ def apply_theme(app):
     app.setStyle("Fusion")
     app.setPalette(dark_palette())
     app.setStyleSheet(THEME_QSS + _close_qss() + _indicator_qss())
-    if not hasattr(app, "_dg_combofix"):
+    if "PySide6.QtWebEngineCore" not in sys.modules:
+        _install_popups(app)                               # menus, dialogs and drop-downs, set up once each
+    elif not hasattr(app, "_dg_combofix"):
         app._dg_combofix = _ComboFix(app)
         app.installEventFilter(app._dg_combofix)
-    if "PySide6.QtWebEngineCore" not in sys.modules:
-        _install_popups(app)
 
 
 def primary(button):
@@ -962,10 +993,7 @@ class Frame(QObject):
         if place_titlebar and hasattr(win, "setMenuWidget"):
             self._wrap_mainwindow()
         win.installEventFilter(self)
-        # the resize arrow belongs to the border only: back to normal once the mouse is over the content
-        # (not in programs with the web engine: a Python filter on the whole program recurses inside it)
-        if "PySide6.QtWebEngineCore" not in sys.modules:
-            QApplication.instance().installEventFilter(self)
+        self._watching = False                             # see _watch_cursor
         self._margins()
         # the transparency level follows Digonto Settings at once (no polling)
         self.watch = QFileSystemWatcher(self)
@@ -1070,7 +1098,7 @@ class Frame(QObject):
             if ev.type() == QEvent.Enter and isinstance(obj, QWidget):
                 try:
                     if obj.window() is self.win and self.win.testAttribute(Qt.WA_SetCursor):
-                        self.win.unsetCursor()
+                        self._unset_cursor()
                 except RuntimeError:
                     pass
             return False
@@ -1108,7 +1136,7 @@ class Frame(QObject):
                 self.win.windowHandle().startSystemResize(e)
                 return True
         elif t == QEvent.Leave:
-            self.win.unsetCursor()
+            self._unset_cursor()
         return False
 
     def _shape(self):
@@ -1142,15 +1170,18 @@ class Frame(QObject):
         rad = 0 if (w.isMaximized() or w.isFullScreen()) else self.RADIUS
         path = QPainterPath()
         path.addRoundedRect(r, rad, rad)
+        # Until 18 Dec the frame's filter sat twice on the window (on the window and on the whole program), so the
+        # glass was painted twice and that is the look we tuned: keep it (it is cheap; the filter was not)
         a = round(self.alpha() * 255 / 100)
-        p.fillPath(path, QColor(GLASS_RGB[0], GLASS_RGB[1], GLASS_RGB[2], a))
-        paint_rim(p, r, rad, getattr(self, "rim", self.RIM) if m else 0)
-        if m:            # a soft shadow ring in the resize margin (frameless windows get none from the desktop)
-            for i in range(1, m + 1):
-                sh = QPainterPath()
-                sh.addRoundedRect(r.adjusted(-i, -i, i, i), rad + i, rad + i)
-                p.setPen(QPen(QColor(0, 0, 0, max(0, 34 - i * 6)), 1))
-                p.drawPath(sh)
+        for _ in range(1 if "PySide6.QtWebEngineCore" in sys.modules else 2):     # Browser: it was once there
+            p.fillPath(path, QColor(GLASS_RGB[0], GLASS_RGB[1], GLASS_RGB[2], a))
+            paint_rim(p, r, rad, getattr(self, "rim", self.RIM) if m else 0)
+            if m:        # a soft shadow ring in the resize margin (frameless windows get none from the desktop)
+                for i in range(1, m + 1):
+                    sh = QPainterPath()
+                    sh.addRoundedRect(r.adjusted(-i, -i, i, i), rad + i, rad + i)
+                    p.setPen(QPen(QColor(0, 0, 0, max(0, 34 - i * 6)), 1))
+                    p.drawPath(sh)
         p.end()
 
     def _edges(self, pos):
@@ -1181,7 +1212,32 @@ class Frame(QObject):
         elif e & (Qt.TopEdge | Qt.BottomEdge):
             w.setCursor(Qt.SizeVerCursor)
         else:
-            w.unsetCursor()
+            self._unset_cursor()
+            return
+        self._watch_cursor(True)
+
+    def _watch_cursor(self, on):
+        """the resize arrow belongs to the border only: while it shows, a filter on the whole program turns it
+        back to normal once the mouse is over the content. It is there only while the arrow shows - a Python
+        filter on every event of every widget made all programs slower.
+        (not in programs with the web engine: a Python filter on the whole program recurses inside it)"""
+        if on == self._watching or "PySide6.QtWebEngineCore" in sys.modules:
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        self._watching = on
+        # one filter at a time, so every event of the window is handled once (the glass is painted once)
+        if on:
+            self.win.removeEventFilter(self)
+            app.installEventFilter(self)
+        else:
+            app.removeEventFilter(self)
+            self.win.installEventFilter(self)
+
+    def _unset_cursor(self):
+        self.win.unsetCursor()
+        self._watch_cursor(False)
 
 
 class ToolRow(QWidget):
@@ -1890,12 +1946,12 @@ def patch_ui(ns):
         install_dark_styles()
         app.setStyleSheet("")
         # a Python filter on the whole program recurses inside the web engine (Browser): not with QtWebEngine
-        if not hasattr(app, "_dg_combofix") and "PySide6.QtWebEngineCore" not in sys.modules:
-            app._dg_combofix = _ComboFix(app)
-            app._combofix = app._dg_combofix                 # digonto_browser.no_app_filters() finds it here
-            app.installEventFilter(app._dg_combofix)
         if "PySide6.QtWebEngineCore" not in sys.modules:
-            _install_popups(app)
+            _install_popups(app)                           # menus, dialogs and drop-downs, set up once each
+            old_fix = getattr(app, "_combofix", None)      # the old filter on the whole program: the style does it
+            if old_fix is not None:
+                app.removeEventFilter(old_fix)
+                app._combofix = None
     ns["apply_theme"] = apply_dark
 
     if old_setup is not None and not getattr(old_setup, "_dg", False):
