@@ -29,7 +29,7 @@ from videokit.timeline import Timeline, tc  # noqa: E402
 
 APP_NAME = "Digonto Video"
 SLUG = "digonto-video"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PROJECT_EXT = ".dvid"
 MEDIA_FILTER = ("Media (" + " ".join("*" + e for e in model.VIDEO_EXT + model.IMAGE_EXT + model.AUDIO_EXT) + ")"
                 ";;Videos (" + " ".join("*" + e for e in model.VIDEO_EXT) + ")"
@@ -1901,7 +1901,8 @@ def main():
                 return True
             return False
     opener = _Opener()
-    app.installEventFilter(opener)
+    if sys.platform == "darwin":      # only macOS sends these; elsewhere a filter on every event costs speed
+        app.installEventFilter(opener)
     files = [a for a in sys.argv[1:] if os.path.exists(a)]
     w = Main(files)
     opener.win = w
