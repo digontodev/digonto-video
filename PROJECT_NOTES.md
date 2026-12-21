@@ -1,6 +1,6 @@
 # PROJECT NOTES – Digonto Video
 
-Updated 19 Dec 2026. Context and rules: [CONTEXT.md](CONTEXT.md).
+Updated 22 Dec 2026. Context and rules: [CONTEXT.md](CONTEXT.md).
 
 ## Status
 - Version **1.0.0** – first version (18 Dec 2026), Premiere-like basics: V1 + transitions, V2/V3 overlays (PiP, logo,
