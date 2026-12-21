@@ -1148,6 +1148,8 @@ class Frame(QObject):
         if t == QEvent.WindowStateChange:
             self._margins()
             self.win.update()
+            self._place_grip()                             # no dots in full screen / maximized, back afterwards
+            QTimer.singleShot(0, self._place_grip)
             QTimer.singleShot(0, self._shape)
         elif t == QEvent.Resize:
             self._place_grip()
@@ -1182,10 +1184,10 @@ class Frame(QObject):
                 sb.setSizeGripEnabled(False)
                 m = sb.contentsMargins()
                 sb.setContentsMargins(m.left(), m.top(), m.right() + 22, m.bottom())   # text stops before the dots
-        if w.isMaximized() or w.isFullScreen():
+        if w.isMaximized() or w.isFullScreen() or (w.windowState() & (Qt.WindowFullScreen | Qt.WindowMaximized)):
             g.hide()
             return
-        inset = self.EDGE + self.RADIUS // 2 - 1          # up and left from the corner, so it sits inside the curve
+        inset = self.EDGE + self.RADIUS // 2 + 3          # up and left from the corner, so it sits inside the curve
         g.move(w.width() - inset - g.width(), w.height() - inset - g.height())
         g.show()
         g.raise_()
