@@ -1187,7 +1187,7 @@ class Frame(QObject):
         if w.isMaximized() or w.isFullScreen() or (w.windowState() & (Qt.WindowFullScreen | Qt.WindowMaximized)):
             g.hide()
             return
-        inset = self.EDGE + self.RADIUS // 2 + 3          # up and left from the corner, so it sits inside the curve
+        inset = self.EDGE + self.RADIUS // 2 + 1          # up and left from the corner, so it sits inside the curve
         g.move(w.width() - inset - g.width(), w.height() - inset - g.height())
         g.show()
         g.raise_()
