@@ -2,6 +2,30 @@
 
 Updated 22 Dec 2026. Tick items off (`- [x]`) or remove them when done.
 
+## Done in 1.1.0
+- [x] Remove background with a small offline AI (Robust Video Matting + ONNX Runtime, inside the installer): new background = blur, colour, picture or video
+
+## Next: easy "Premiere" tools (one click each)
+- [ ] Speed ramps: fast, then slow, then fast inside one clip (speed points on the clip, smooth curve)
+- [ ] Smooth slow motion (frame blending / motion interpolation with ffmpeg minterpolate)
+- [ ] Freeze frame
+- [ ] Sound effects library (free, offline: whoosh, pop, click, swoosh, applause …) with drag onto the timeline
+- [ ] Auto ducking already there - add voice "boost" and loudness per clip
+- [ ] Video effects: glitch, shake, zoom punch, light leaks, film grain, VHS, mirror, RGB split
+- [ ] Keyframes for position, size, turn, see-through (overlays and titles)
+- [ ] Stabilize shaky video (ffmpeg vidstab)
+- [ ] Background removal for overlays (V2/V3): a person on top of the main video
+- [ ] Live preview of the removed background while playing (now: paused preview + export)
+
+## Next: AI (offline)
+- [ ] Track a face/object so a title or sticker follows it
+- [ ] Auto vertical (keep the person in the middle when making 9:16 from 16:9)
+- [ ] Smart mode: pick music + cut on the beat + auto speed ramps + captions, in one step
+
+## Phone apps (new app, later)
+- [ ] Digonto Video for Android and iPhone: shared Kotlin (Compose Multiplatform), same project file (.dvid); iPhone needs an Apple Developer account (99 USD a year)
+
+## Other
 - [ ] Timeline and preview area: theme colours
 - [ ] Hardware encoding (VideoToolbox / NVENC / VAAPI) for faster export
 - [ ] Night Sky theme: check every area the app paints itself (not style sheets) and use the theme colours (frame SOLID/FIELD/LINE, theme_colour())

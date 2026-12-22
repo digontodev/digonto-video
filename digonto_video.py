@@ -24,12 +24,12 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QScrollArea, QSlider, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 import digonto_ui as ui  # noqa: E402
-from videokit import captions, media, model, render  # noqa: E402
+from videokit import captions, matting, media, model, render  # noqa: E402
 from videokit.timeline import Timeline, tc  # noqa: E402
 
 APP_NAME = "Digonto Video"
 SLUG = "digonto-video"
-VERSION = "1.0.5"
+VERSION = "1.1.0"
 PROJECT_EXT = ".dvid"
 MEDIA_FILTER = ("Media (" + " ".join("*" + e for e in model.VIDEO_EXT + model.IMAGE_EXT + model.AUDIO_EXT) + ")"
                 ";;Videos (" + " ".join("*" + e for e in model.VIDEO_EXT) + ")"
@@ -49,6 +49,7 @@ class Bridge(QObject):
     done = Signal(bool, str)
     frame = Signal(int, str)
     status = Signal(str)
+    matte = Signal(str, float, str)          # clip id, 0..1 (or -1 done / -2 failed), message
 
 
 def kind_of(path):
@@ -495,6 +496,26 @@ class Inspector(QStackedWidget):
         for label, wd in (("Frame", self.c_fit), ("Keep", self.c_focus), ("Motion", self.c_motion),
                           ("Fade in", self.c_fin), ("Fade out", self.c_fout)):
             fr.addRow(label, wd)
+        self.bg_box = QWidget()
+        bgl = QVBoxLayout(self.bg_box)
+        bgl.setContentsMargins(0, 0, 0, 0)
+        fb = self._section(bgl, "Background (AI, offline)")
+        self.bg_kind = QComboBox()
+        self.bg_kind.addItems(["Blur the old one", "Colour", "Picture", "Video"])
+        self.bg_pick = QPushButton("Choose …")
+        self.bg_pick.clicked.connect(self._bg_choose)
+        self.bg_btn = QPushButton("Remove background")
+        self.bg_btn.setToolTip("A small AI on this computer finds the people in the clip and takes away the rest. "
+                               "Nothing is uploaded.")
+        self.bg_btn.clicked.connect(self._bg_toggle)
+        self.bg_note = QLabel("")
+        self.bg_note.setWordWrap(True)
+        for label, wd in (("New background", self.bg_kind), ("", self.bg_pick), ("", self.bg_btn), ("", self.bg_note)):
+            fb.addRow(label, wd)
+        self.bg_kind.currentIndexChanged.connect(self._bg_kind_changed)
+        v.addWidget(self.bg_box)
+        self.bg_job = None
+        self.win.br.matte.connect(self._bg_progress)
         fc = self._section(v, "Colour")
         self.e_bright = spin(-0.5, 0.5, 0.02, 2)
         self.e_contrast = spin(0.5, 2.0, 0.05, 2)
@@ -664,6 +685,7 @@ class Inspector(QStackedWidget):
                 self.e_blur.setValue(e["blur"])
                 self.e_sharp.setValue(e["sharpen"])
                 self.ov_box.setVisible(ov)
+                self._bg_show(c)
                 self.tr_box.setVisible(not ov and i < len(p.clips) - 1)
                 self.c_fit.setEnabled(not ov)
                 self.c_focus.setEnabled(not ov)
@@ -773,6 +795,132 @@ class Inspector(QStackedWidget):
             c.opacity = self.o_op.value() / 100
             c.key_green = self.o_key.isChecked()
         self.win.edited()
+
+    # ---- background removal (AI) ----
+    BG = ("blur", "color", "image", "video")
+
+    def _bg_show(self, c):
+        vid = c.kind == "video" and self.item()[0] == "clip"      # main track (V1) clips
+        self.bg_box.setVisible(vid)
+        if not vid:
+            return
+        bg = c.bg or {}
+        self.bg_kind.blockSignals(True)
+        self.bg_kind.setCurrentIndex(self.BG.index(bg.get("kind", "blur")) if bg.get("kind") in self.BG else 0)
+        self.bg_kind.blockSignals(False)
+        self.bg_pick.setVisible(self.bg_kind.currentIndex() > 0)
+        busy = self.bg_job is not None and self.bg_job[0] == c.id
+        why = matting.available()
+        on = bool(c.bg) and matting.has_matte(c)
+        self.bg_btn.setText("Stop" if busy else "Put the background back" if on else "Remove background")
+        self.bg_btn.setEnabled(not why and (busy or self.bg_job is None))
+        val = bg.get("value", "")
+        self.bg_note.setText(why or ("Working …" if busy else
+                                     (os.path.basename(val) if val and self.bg_kind.currentIndex() > 1 else "")))
+
+    def _bg_kind_changed(self, idx):
+        k, c = self.item()
+        if k not in ("clip", "ov"):
+            return
+        self.bg_pick.setVisible(idx > 0)
+        bg = dict(c.bg or {"kind": "blur", "value": ""})
+        if bg.get("kind") != self.BG[idx]:
+            bg = {"kind": self.BG[idx], "value": "#00B140" if idx == 1 else ""}
+        if c.bg:
+            self.win.snap(("bg", time.time()))
+            c.bg = bg
+            self.win.edited()
+        self._bg_pending = bg
+        if idx > 1 and not bg.get("value"):
+            self._bg_choose()
+        else:
+            self._bg_show(c)
+
+    def _bg_choose(self):
+        k, c = self.item()
+        if k not in ("clip", "ov"):
+            return
+        idx = self.bg_kind.currentIndex()
+        bg = dict(c.bg or getattr(self, "_bg_pending", None) or {"kind": self.BG[idx], "value": ""})
+        bg["kind"] = self.BG[idx]
+        if idx == 1:
+            col = QColorDialog.getColor(QColor(bg.get("value") or "#00B140"), self, "Background colour")
+            if not col.isValid():
+                return
+            bg["value"] = col.name()
+        elif idx > 1:
+            filt = ("Pictures (*.png *.jpg *.jpeg *.webp *.bmp)" if idx == 2 else
+                    "Videos (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+            f, _ = QFileDialog.getOpenFileName(self, "Background", os.path.expanduser("~"), filt)
+            if not f:
+                return
+            bg["value"] = f
+        else:
+            return
+        self._bg_pending = bg
+        if c.bg:
+            self.win.snap(("bg", time.time()))
+            c.bg = bg
+            self.win.edited()
+        self._bg_show(c)
+
+    def _bg_toggle(self):
+        k, c = self.item()
+        if k not in ("clip", "ov"):
+            return
+        if self.bg_job is not None:
+            self.bg_job[1].set()
+            return
+        if c.bg and matting.has_matte(c):
+            self.win.snap(("bg-off", time.time()))
+            c.bg = None
+            self.win.edited()
+            self._bg_show(c)
+            return
+        idx = self.bg_kind.currentIndex()
+        bg = dict(getattr(self, "_bg_pending", None) or {})
+        if bg.get("kind") != self.BG[idx]:
+            bg = {"kind": self.BG[idx], "value": "#00B140" if idx == 1 else ""}
+        if matting.has_matte(c):
+            self.win.snap(("bg-on", time.time()))
+            c.bg = bg
+            self.win.edited()
+            self._bg_show(c)
+            return
+        stop = threading.Event()
+        self.bg_job = (c.id, stop, bg)
+        br = self.win.br
+
+        def work():
+            try:
+                matting.make_matte(c, lambda f: br.matte.emit(c.id, f, ""), stop.is_set)
+                br.matte.emit(c.id, -1.0, "")
+            except InterruptedError:
+                br.matte.emit(c.id, -2.0, "")
+            except Exception as e:                                   # noqa: BLE001
+                br.matte.emit(c.id, -2.0, str(e))
+        threading.Thread(target=work, daemon=True).start()
+        self._bg_show(c)
+
+    def _bg_progress(self, cid, f, msg):
+        job = self.bg_job
+        if f >= 0:
+            k, c = self.item()
+            if k in ("clip", "ov") and c.id == cid:
+                self.bg_note.setText(f"Working … {int(f * 100)} %")
+            return
+        self.bg_job = None
+        clip = next((x for x in list(self.win.p.clips) + list(getattr(self.win.p, "overlays", [])) if x.id == cid),
+                    None)
+        if f == -1.0 and clip is not None and job:
+            self.win.snap(("bg-on", time.time()))
+            clip.bg = job[2]
+            self.win.edited()
+        elif msg:
+            QMessageBox.warning(self, "Background", msg)
+        k, c = self.item()
+        if k in ("clip", "ov"):
+            self._bg_show(c)
 
     def _place(self, idx):
         k, o = self.item()

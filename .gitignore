@@ -5,3 +5,5 @@ packaging/work/
 packaging/out/
 dist/
 build/
+assets/ai/*.onnx
+assets/ai/*.part

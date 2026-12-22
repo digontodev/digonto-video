@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-from . import model
+from . import matting, model
 from .media import NOWIN, find_ffmpeg
 
 # name: (width, height, fps, quality (crf), upload page, hint)
@@ -174,6 +174,62 @@ def _input(args, c, fps, L=None):
         args += ["-ss", f"{c.src_in:.3f}", "-t", f"{(c.src_out - c.src_in):.3f}", "-i", c.src]
 
 
+def _fill(W, H, fps):
+    return [f"scale={W}:{H}:force_original_aspect_ratio=increase", f"crop={W}:{H}", "setsar=1", f"fps={fps}"]
+
+
+def _cutout(args, fl, c, i, vin, n, W, H, fps, L):
+    """the clip with its background removed (AI matte) over its new background -> [v{i}]. Returns the next input no."""
+    e = c.effects
+    bg = c.bg or {}
+    kind, val = bg.get("kind", "blur"), bg.get("value", "")
+    sw, sh = c.size
+    src_fps = getattr(c, "src_fps", 0) or fps
+    mp, off = matting.matte_for(c)
+    args += ["-ss", f"{off:.3f}", "-t", f"{(c.src_out - c.src_in):.3f}", "-i", mp]
+    mi = n
+    n += 1
+    fl.append(f"[{vin}:v]fps={src_fps:.4f},split[src{i}][raw{i}]")
+    fl.append(f"[{mi}:v]scale={sw}:{sh},format=gray[mat{i}]")
+    fl.append(f"[src{i}]scale={sw}:{sh},format=rgba[srgb{i}]")
+    fl.append(f"[srgb{i}][mat{i}]alphamerge[am{i}]")
+    pre = []
+    if e.get("reverse"):
+        pre.append("reverse")
+    pre.append(f"setpts=(PTS-STARTPTS)/{c.speed:.5f}")
+    if c.fit == "fill":
+        f = min(1.0, max(0.0, float(e.get("focus", 0.5))))
+        pre += [f"scale={W}:{H}:force_original_aspect_ratio=increase", f"crop={W}:{H}:(iw-ow)*{f:.3f}:(ih-oh)/2"]
+    else:
+        pre += [f"scale={W}:{H}:force_original_aspect_ratio=decrease",
+                f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black@0"]
+    pre += ["setsar=1", f"fps={fps}", "format=rgba", f"trim=duration={L:.3f}", "setpts=PTS-STARTPTS"]
+    fl.append(f"[am{i}]{','.join(pre)}[fg{i}]")
+    if kind == "color":
+        col = (val or "#00B140").lstrip("#")
+        fl.append(f"color=c=0x{col}:s={W}x{H}:r={fps}:d={L:.3f},setsar=1[bg{i}]")
+    elif kind == "image" and val and os.path.isfile(val):
+        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{L:.3f}", "-i", val]
+        fl.append(f"[{n}:v]{','.join(_fill(W, H, fps))},trim=duration={L:.3f}[bg{i}]")
+        n += 1
+    elif kind == "video" and val and os.path.isfile(val):
+        args += ["-stream_loop", "-1", "-t", f"{L:.3f}", "-i", val]
+        fl.append(f"[{n}:v]setpts=PTS-STARTPTS,{','.join(_fill(W, H, fps))},trim=duration={L:.3f}[bg{i}]")
+        n += 1
+    else:                                           # the clip itself, blurred (like a portrait photo)
+        b = []
+        if e.get("reverse"):
+            b.append("reverse")
+        b.append(f"setpts=(PTS-STARTPTS)/{c.speed:.5f}")
+        b += _fill(W, H, fps) + ["boxblur=24:2", f"trim=duration={L:.3f}", "setpts=PTS-STARTPTS"]
+        fl.append(f"[raw{i}]{','.join(b)}[bg{i}]")
+    if kind != "blur":
+        fl.append(f"[raw{i}]nullsink")
+    post = _look(e) + ["format=yuv420p", f"trim=duration={L:.3f}", "setpts=PTS-STARTPTS"] + _fades(c, L) + ["settb=AVTB"]
+    fl.append(f"[bg{i}][fg{i}]overlay=format=auto:shortest=1,{','.join(post)}[v{i}]")
+    return n
+
+
 def build(project, out, work, preview=False, quality="Standard", audio_only=False, video_only=False, frames=None):
     """the ffmpeg command for the whole edit. work: folder for the title pictures."""
     ff = find_ffmpeg()
@@ -195,7 +251,10 @@ def build(project, out, work, preview=False, quality="Standard", audio_only=Fals
         _input(args, c, fps, L)
         vin = n
         n += 1
-        fl.append(f"[{vin}:v]{','.join(_clip_video(c, W, H, fps, L))}[v{i}]")
+        if c.kind == "video" and c.bg and matting.has_matte(c):
+            n = _cutout(args, fl, c, i, vin, n, W, H, fps, L)
+        else:
+            fl.append(f"[{vin}:v]{','.join(_clip_video(c, W, H, fps, L))}[v{i}]")
         if video_only:
             continue
         if c.has_audio and not c.muted and c.volume > 0:

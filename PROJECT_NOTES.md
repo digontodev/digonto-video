@@ -16,3 +16,14 @@ Updated 22 Dec 2026. Context and rules: [CONTEXT.md](CONTEXT.md).
 - Smart auto-reframe (follow the face), more title animations, stickers
 - Direct upload to YouTube (needs Razaur's own Google Cloud project) – later
 - Add to Digonto Studio's program list and to digonto.dev
+
+## Background removal (1.1.0)
+- `videokit/matting.py`: Robust Video Matting MobileNetV3 (GPL-3.0, fits our AGPL-3.0) run by ONNX Runtime, offline.
+  The model (15 MB) is downloaded at build time by `packaging/get-ai-model.sh` (SHA-256 checked) into `assets/ai/`
+  (not in git). Engine: `requirements-ai.txt`, installed with `--no-deps` (needs only numpy). Macs use 1.23.2
+  (Intel Macs + macOS 13), the rest 1.32.0. CoreML / DirectML / CUDA are used when ONNX Runtime has them.
+- The AI makes a grey "matte" video (ffv1 .mkv) of the part of the source the clip uses, cached in the user cache
+  (`digonto-video/mattes`). The clip keeps `matte = {path, in, out}`, so cuts/trims inside that part and the paused
+  preview keep it. `clip.bg = {"kind": blur|color|image|video, "value"}`; the export does alphamerge + overlay.
+- About 5 frames a second at 1080p on 2 slow CPU cores; much faster on Apple chips (CoreML) and newer PCs.
+- Test: `tests/test_bgremove.py` (CI test job).

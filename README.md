@@ -6,6 +6,7 @@ Easy video editor for content creators — the basics of Premiere, kept simple. 
 - V1 main track: cut (S), trim by dragging the edges, reorder by dragging, ripple (no gaps)
 - Transitions: cross dissolve, dip to black / white, wipe, slide, circle, push
 - V2 / V3 overlays: picture in picture, logo / watermark, green screen (chroma key), size, place, turn, see-through
+- Remove background with a small AI that runs on your computer (nothing is uploaded): put yourself on a blurred, coloured, picture or video background - no green screen needed
 - Titles track with templates (simple, big, lower third, subtitle, top banner), any font and language, fade or slide in
 - A1 music and A2 voice-over; music gets quieter while the clips have sound (ducking)
 - Markers (M), snapping, zoom, undo / redo, projects saved as `.dvid`
