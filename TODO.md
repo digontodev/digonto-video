@@ -50,3 +50,9 @@ Same features as the desktop app, in `mobile/` of this repo (like Sync's `androi
 - [ ] Hardware encoding (VideoToolbox / NVENC / VAAPI) for faster export
 - [ ] Night Sky theme: check every area the app paints itself (not style sheets) and use the theme colours (frame SOLID/FIELD/LINE, theme_colour())
 - [ ] Test on a real Mac (Apple chip + Intel) and Windows (x64 + ARM) after each release; DigontoOS for the theme switch
+
+## Phone apps (android/, ios/) - 1.3.0
+- [ ] Test on a real phone: export with music and title, live to YouTube, podcast sound-only recording
+- [ ] iOS: sign with the Apple Developer account, TestFlight in the workflow
+- [ ] Later: several platforms at once from the phone (needs a relay server), guests in a podcast
+

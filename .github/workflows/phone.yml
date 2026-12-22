@@ -1,0 +1,54 @@
+name: Phone apps check
+# builds the Android APK (with its tests) and the iPhone app on every change in android/ or ios/ (no release)
+on:
+  push:
+    paths: ["android/**", "ios/**", ".github/workflows/phone.yml"]
+  workflow_dispatch:
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Tests
+        run: cd android && gradle testDebugUnitTest --no-daemon --stacktrace
+      - name: Build
+        run: cd android && gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digonto-video-android-check
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+
+  ios:
+    runs-on: macos-15-intel     # builds for iPhone too; Intel Macs wait less on GitHub than Apple-chip ones
+    steps:
+      - uses: actions/checkout@v5
+      - name: Newest Xcode on the machine (HaishinKit needs the iOS 26 SDK)
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "using $X"; sudo xcode-select -s "$X"; xcodebuild -version
+      - name: XcodeGen (makes the Xcode project from ios/project.yml)
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Build for iPhone (not signed yet - needs the Apple developer account)
+        run: |
+          set -o pipefail
+          cd ios
+          xcodebuild -project DigontoVideo.xcodeproj -scheme DigontoVideo -sdk iphoneos -configuration Release \
+            -derivedDataPath build -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; exit 1; }
+          grep -E "BUILD SUCCEEDED" build.log
+          APP=$(find build -name "Digonto Video.app" -type d | head -1)
+          test -n "$APP"
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry digonto-video-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digonto-video-ios-unsigned
+          path: ios/digonto-video-ios-unsigned.ipa
+          retention-days: 7

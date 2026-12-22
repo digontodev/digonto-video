@@ -1,7 +1,7 @@
 {
   "slug": "digonto-video",
   "name": "Digonto Video",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "comment": "Easy video editor for content creators: cut, titles, music, export for YouTube, TikTok, Instagram",
   "entry": "digonto_video.py",
   "files": [
@@ -55,7 +55,7 @@
       "digonto-live.desktop": {
         "Type": "Application",
         "Name": "Digonto Live",
-        "Comment": "Record your screen and camera, or go live on YouTube, Twitch, TikTok …",
+        "Comment": "Record your screen and camera, or go live on YouTube, Twitch, TikTok \u2026",
         "Exec": "/usr/bin/digonto-live",
         "Icon": "digonto-video",
         "Terminal": "false",
