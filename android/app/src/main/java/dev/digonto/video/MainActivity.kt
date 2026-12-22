@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(ScrollView(this).apply { addView(col) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
         setContentView(root)
+        if (savedInstanceState == null) Splash.show(this, "Digonto Video")
         handle(intent)
     }
 
