@@ -7,6 +7,7 @@ Updated 22 Dec 2026. Tick items off (`- [x]`) or remove them when done.
 - [x] Background removal for overlays (V2/V3) and in the playing preview
 - [x] Live studio: screen / window + camera (AI cut-out, circle, box) in any corner, record + stream to many platforms at once, viewer window, connections
 - [x] Up to 6 cameras (podcast: side by side / grid), devices plugged in or out appear by themselves, mixer input choice (e.g. 3 + 4)
+- [x] Automatic camera switching by voice (Silero VAD, offline) + keys 1-6 / 0; PNG / SVG logo watermark; "Digonto Live" shortcut; glass windows
 
 ## Live studio: next
 - [ ] Test on real machines: Mac screen-recording permission, Windows camera, Linux Wayland (portal), real YouTube/Twitch/TikTok streams
@@ -35,7 +36,7 @@ Same features as the desktop app, in `mobile/` of this repo (like Sync's `androi
 - [ ] Shared code: Kotlin Multiplatform + Compose Multiplatform (one UI for Android and iOS), same project file (.dvid)
 - [ ] Editor: timeline, cuts, speed, titles, music, colour, export presets (Android Media3 Transformer, iOS AVFoundation)
 - [ ] AI background removal: the same RVM model with ONNX Runtime Mobile (Android AAR, iOS framework), offline
-- [ ] Live studio: camera(s) + screen (Android MediaProjection, iOS ReplayKit broadcast extension: the whole screen,
+- [ ] Live studio: camera(s) + screen, voice switching, logo, (Android MediaProjection, iOS ReplayKit broadcast extension: the whole screen,
       iPhone has no "one window"), RTMP(S) to the same platforms (RootEncoder on Android, HaishinKit on iOS),
       same connections, viewer screen
 - [ ] External cameras: Android USB (UVC) cameras; iPad with USB-C camera (iPadOS 17+); iPhone uses its own cameras

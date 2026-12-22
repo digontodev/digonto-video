@@ -51,3 +51,12 @@ Updated 22 Dec 2026. Context and rules: [CONTEXT.md](CONTEXT.md).
   `Studio.arrange("row"|"grid")` = podcast layouts. QMediaDevices videoInputsChanged / audioInputsChanged refresh the
   lists (sound only when not on air). Mixers: QAudioSource opened with all inputs (maximumChannelCount);
   `live.pan_filter` picks inputs (e.g. 3+4) or mixes all to stereo.
+- Voice switching: `videokit/voice.py` - Silero VAD v6.3 (MIT, 2 MB, assets/ai, downloaded + SHA-checked by
+  get-ai-model.sh) per paired input (key = (device id, input or None)); `Director` rules: cut after 0.5 s of clear
+  talking, a shot lasts at least 2 s, the current speaker keeps it unless another is 6 dB louder, 3 s silence ->
+  everyone. Keys 1-6 / 0 (or the Show buttons) win for 8 s. Layout targets per camera are animated (`Cam.disp`).
+  "Find it" listens to every input of every device for 4 s and pairs the loudest clear voice.
+- Logo: PNG/WebP/JPG or SVG (QSvgRenderer, rendered at the needed height), corner / size / visibility, on top.
+- Shortcut "Digonto Live" = the same program with `--live` (Linux: deb_extra digonto-live + .desktop; Windows:
+  win_shortcuts in build.py's Inno Setup; macOS: Dock menu). A running copy gets a "digonto-live-request" file.
+- Live windows are QMainWindows with our header -> the shared glass frame (title bar, glass buttons, grip, themes).

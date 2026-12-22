@@ -46,5 +46,29 @@
   "mac_plist": {
     "NSCameraUsageDescription": "Digonto Video uses the camera for live streams and recordings of you.",
     "NSMicrophoneUsageDescription": "Digonto Video uses the microphone for live streams and recordings."
-  }
+  },
+  "deb_extra": {
+    "bin": {
+      "digonto-live": "--live"
+    },
+    "desktop": {
+      "digonto-live.desktop": {
+        "Type": "Application",
+        "Name": "Digonto Live",
+        "Comment": "Record your screen and camera, or go live on YouTube, Twitch, TikTok …",
+        "Exec": "/usr/bin/digonto-live",
+        "Icon": "digonto-video",
+        "Terminal": "false",
+        "Categories": "AudioVideo;Video;Recorder;",
+        "Keywords": "live;stream;record;screen;webcam;podcast;twitch;youtube;",
+        "StartupWMClass": "digonto-video"
+      }
+    }
+  },
+  "win_shortcuts": [
+    {
+      "name": "Digonto Live",
+      "args": "--live"
+    }
+  ]
 }

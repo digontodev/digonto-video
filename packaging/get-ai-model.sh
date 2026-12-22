@@ -10,3 +10,11 @@ GOT=$( (sha256sum "$F.part" 2>/dev/null || shasum -a 256 "$F.part") | cut -d' ' 
 [ "$GOT" = "$SUM" ] || { echo "wrong file: $GOT"; rm -f "$F.part"; exit 1; }
 mv "$F.part" "$F"
 echo "model ok: $F"
+# the voice AI (who is talking - automatic camera switching in the Live studio), Silero VAD v6.3, MIT
+V="$D/silero_vad.onnx"
+VSUM=f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31
+curl -fL --retry 5 -o "$V.part" https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx
+GOT=$( (sha256sum "$V.part" 2>/dev/null || shasum -a 256 "$V.part") | cut -d' ' -f1)
+[ "$GOT" = "$VSUM" ] || { echo "wrong file: $GOT"; rm -f "$V.part"; exit 1; }
+mv "$V.part" "$V"
+echo "voice model ok: $V"

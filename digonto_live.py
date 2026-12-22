@@ -14,17 +14,17 @@ from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage, QLi
 from PySide6.QtMultimedia import (QAudioFormat, QAudioSource, QCamera, QMediaCaptureSession,
                                   QMediaDevices, QScreenCapture, QVideoSink, QWindowCapture)
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                                QSlider, QToolButton, QVBoxLayout, QWidget)
 
 import digonto_ui as ui
-from videokit import live, matting
+from videokit import live, matting, voice
 
 try:
     import digonto_frame as F
-    _SUN, _PINK = F.theme_colour(F.SUN), F.theme_colour(F.PINK)
+    _SUN, _PINK, _SOLID = F.theme_colour(F.SUN), F.theme_colour(F.PINK), F.SOLID
 except Exception:  # noqa: BLE001
-    _SUN, _PINK = "#D8456A", "#7B2A74"
+    _SUN, _PINK, _SOLID = "#D8456A", "#7B2A74", "#15102F"
 
 SHAPES = ["Cut-out (just me)", "Circle", "Rounded box", "Box"]
 MAX_CAMS = 6
@@ -64,6 +64,8 @@ class Cam(QObject):
         self.pos = pos                      # centre, 0..1
         self.mirror = True
         self.dev_id = b""
+        self.voice = None                   # (sound device id, input number or None = all): who talks here
+        self.disp = None                    # what is shown now: (x, y, size, opacity) - moves smoothly
         self.lock = threading.Lock()
         self.frame = None                   # newest QVideoFrame / QImage
         self.image = None                   # ready to draw (background removed if wanted)
@@ -152,20 +154,23 @@ class Cam(QObject):
             with self.lock:
                 self.image = img
 
-    def rect(self, W, H, img=None):
-        """where this camera goes on a W x H picture"""
+    def rect(self, W, H, img=None, shown=False):
+        """where this camera goes on a W x H picture (shown: where it is right now, while it moves)"""
         if img is None:
             with self.lock:
                 img = self.image
         ar = (img.width() / max(1, img.height())) if img is not None else 16 / 9
         if self.shape == 1:
             ar = 1.0
-        h = H * self.size
+        size, pos = self.size, self.pos
+        if shown and self.disp is not None:
+            pos, size = (self.disp[0], self.disp[1]), self.disp[2]
+        h = H * size
         w = h * ar
-        if w > W * 0.95:
-            w = W * 0.95
+        if w > W * 0.98:
+            w = W * 0.98
             h = w / ar
-        cx, cy = self.pos
+        cx, cy = pos
         x = min(max(0.0, cx * W - w / 2), W - w)
         y = min(max(0.0, cy * H - h / 2), H - h)
         return QRectF(x, y, w, h)
@@ -175,7 +180,17 @@ class Cam(QObject):
             cam = self.image
         if not self.on or cam is None:
             return
-        r = self.rect(W, H, cam)
+        op = self.disp[3] if self.disp is not None else 1.0
+        if op < 0.02:
+            return
+        p.setOpacity(op)
+        try:
+            self._draw(p, W, H, cam)
+        finally:
+            p.setOpacity(1.0)
+
+    def _draw(self, p, W, H, cam):
+        r = self.rect(W, H, cam, shown=True)
         src = QRectF(0, 0, cam.width(), cam.height())
         if self.shape == 1:                                 # circle: the middle square of the camera
             s = min(cam.width(), cam.height())
@@ -218,7 +233,7 @@ class Studio(QObject):
         self.size = (1920, 1080)
         self.fps = 30
         self.source = ("screen", 0)         # ("screen", n) | ("window", n) | ("none", 0)
-        self.bg_colour = QColor("#15102F")
+        self.bg_colour = QColor(_SOLID)
         self.encoder = None
         self.lock = threading.Lock()
         self.screen_frame = None            # newest QVideoFrame / QImage of the screen or window
@@ -240,6 +255,14 @@ class Studio(QObject):
             c.note.connect(self.note.emit)
         self.windows = []
         self.selected = 0                   # the camera being set up
+        self.featured = None                # the camera shown big now (None = everyone as placed)
+        self.auto = False                   # switch by voice
+        self.others = "small"               # the others while one talks: "small" | "hidden"
+        self.voice = None                   # VoiceDetector (when cameras are paired with microphones)
+        self.director = voice.Director()
+        self.hold_until = 0.0               # a camera picked by hand wins over the voice until then
+        self.logo = {"path": "", "corner": (1, 0), "size": 0.12, "opacity": 0.85}
+        self._logo_cache = (None, None)     # (key, QImage)
         threading.Thread(target=self._compose_loop, daemon=True).start()
 
     # ---- sources
@@ -337,6 +360,107 @@ class Studio(QObject):
             return None
         return img if not img.isNull() else None
 
+    # ---- logo / watermark (PNG, SVG, WebP, JPG)
+    def set_logo(self, path):
+        self.logo["path"] = path if path and os.path.isfile(path) else ""
+        self._logo_cache = (None, None)
+
+    def _logo_image(self, h):
+        path = self.logo["path"]
+        if not path:
+            return None
+        key = (path, h)
+        if self._logo_cache[0] == key:
+            return self._logo_cache[1]
+        img = None
+        if path.lower().endswith(".svg"):
+            try:
+                from PySide6.QtSvg import QSvgRenderer
+                r = QSvgRenderer(path)
+                if r.isValid():
+                    ds = r.defaultSize()
+                    w = max(1, round(h * ds.width() / max(1, ds.height())))
+                    img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+                    img.fill(Qt.transparent)
+                    p = QPainter(img)
+                    r.render(p)
+                    p.end()
+            except Exception:  # noqa: BLE001
+                img = None
+        else:
+            src = QImage(path)
+            if not src.isNull():
+                img = src.scaledToHeight(h, Qt.SmoothTransformation)
+        self._logo_cache = (key, img)
+        return img
+
+    def _draw_logo(self, p, W, H):
+        lg = self.logo
+        img = self._logo_image(max(8, int(H * lg["size"])))
+        if img is None:
+            return
+        m = int(H * 0.03)
+        cx, cy = lg["corner"]
+        x = m if cx == 0 else W - m - img.width()
+        y = m if cy == 0 else H - m - img.height()
+        p.setOpacity(lg["opacity"])
+        p.drawImage(x, y, img)
+        p.setOpacity(1.0)
+
+    # ---- who is shown: by hand (keys 1-6, 0) or by voice
+    def show_camera(self, k, by_hand=True):
+        """k = camera index, or None for everyone"""
+        if k is not None and not (0 <= k < len(self.cams) and self.cams[k].on):
+            return
+        self.featured = k
+        now = time.monotonic()
+        self.director.force(k, now)
+        if by_hand and self.auto:
+            self.hold_until = now + 8.0
+
+    def _direct(self):
+        if not self.auto or self.voice is None or time.monotonic() < self.hold_until:
+            return
+        act = {}
+        for k, c in enumerate(self.cams):
+            if c.on and c.voice:
+                talking, level, _p = self.voice.status(c.voice)
+                act[k] = (talking, level)
+        if act:
+            self.featured = self.director.update(time.monotonic(), act)
+
+    def targets(self):
+        """(x, y, size, opacity) for each camera, from who is featured"""
+        out = [(c.pos[0], c.pos[1], c.size, 1.0) for c in self.cams]
+        f = self.featured
+        if f is None or not self.cams[f].on:
+            return out
+        others = [k for k, c in enumerate(self.cams) if c.on and k != f]
+        if self.source[0] == "none":                    # only cameras (podcast): the speaker big
+            if self.others == "hidden" or not others:
+                out[f] = (0.5, 0.5, 0.96, 1.0)
+            else:
+                out[f] = (0.5, 0.40, 0.76, 1.0)
+                n = len(others)
+                for i, k in enumerate(others):
+                    out[k] = ((i + 0.5) / n if n > 1 else 0.5, 0.885, 0.21, 1.0)
+            for k in others if self.others == "hidden" else []:
+                out[k] = (out[k][0], out[k][1], out[k][2], 0.0)
+        else:                                           # over a screen / game: the speaker as placed
+            for k in others:
+                c = self.cams[k]
+                out[k] = (c.pos[0], c.pos[1], c.size * 0.55, 0.0 if self.others == "hidden" else 0.85)
+        return out
+
+    def _animate(self):
+        for c, (x, y, sz, op) in zip(self.cams, self.targets()):
+            if c.disp is None:
+                c.disp = (x, y, sz, op)
+                continue
+            a = 0.22                                    # about a quarter second at 30 frames a second
+            d = c.disp
+            c.disp = (d[0] + (x - d[0]) * a, d[1] + (y - d[1]) * a, d[2] + (sz - d[2]) * a, d[3] + (op - d[3]) * a)
+
     def compose(self):
         W, H = self.size
         canvas = QImage(W, H, QImage.Format_RGB32)
@@ -364,6 +488,7 @@ class Studio(QObject):
                 p.drawText(QRectF(0, 0, W, H), Qt.AlignCenter, "Waiting for the screen …")
         for c in self.cams:
             c.draw(p, W, H)
+        self._draw_logo(p, W, H)
         p.end()
         return canvas
 
@@ -375,6 +500,8 @@ class Studio(QObject):
                 time.sleep(0.05)
                 continue
             try:
+                self._direct()
+                self._animate()
                 img = self.compose()
             except Exception as e:  # noqa: BLE001
                 self.note.emit(f"Picture: {e}")
@@ -419,6 +546,9 @@ class Sound(QObject):
         self.ff_fmt = {QAudioFormat.Int16: "s16le", QAudioFormat.Int32: "s32le", QAudioFormat.Float: "f32le",
                        QAudioFormat.UInt8: "u8"}.get(fmt.sampleFormat(), "s16le")
         self.feed = None
+        self.dev_id = bytes(dev.id())
+        self.detector = None                # VoiceDetector
+        self.listen = set()                 # inputs to listen to: None = all mixed, or 1-based input numbers
         self.src = QAudioSource(dev, fmt, self)
         self.io = self.src.start()
         if self.io is not None:
@@ -434,6 +564,15 @@ class Sound(QObject):
             return
         if self.feed is not None:
             self.feed.push(data)
+        if self.detector is not None and self.listen:
+            try:
+                f = voice.to_float(data, self.ff_fmt, self.fmt.channelCount())
+                rate = self.fmt.sampleRate()
+                for ch in list(self.listen):
+                    mono = f.mean(axis=1) if ch is None else f[:, min(ch, f.shape[1]) - 1]
+                    self.detector.push((self.dev_id, ch), mono.copy(), rate)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             import numpy as np
             dt = {"s16le": np.int16, "s32le": np.int32, "f32le": np.float32, "u8": np.uint8}[self.ff_fmt]
@@ -448,6 +587,36 @@ class Sound(QObject):
     def stop(self):
         self.feed = None
         self.src.stop()
+
+
+def _glass_window(win, title, body, owner=None):
+    """our liquid-glass window (title bar, glass buttons, resize dots, theme colours) around body"""
+    icon = getattr(owner, "icon", None) or win.windowIcon()
+    try:
+        header = ui.make_header(title, "", icon, getattr(owner, "about", None) or (lambda: None))
+    except Exception:  # noqa: BLE001
+        header = None
+    central = QWidget()
+    cl = QVBoxLayout(central)
+    cl.setContentsMargins(0, 0, 0, 0)
+    cl.setSpacing(0)
+    if header is not None:
+        cl.addWidget(header)
+    cl.addWidget(body, 1)
+    win.setWindowTitle(title)
+    win.setCentralWidget(central)
+    try:
+        win.menuBar().setVisible(False)                 # no menu line: everything is on the window itself
+        win.menuBar().setFixedHeight(0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _themed(css):
+    try:
+        return F.theme_css(css)
+    except Exception:  # noqa: BLE001
+        return css
 
 
 # ---------------------------------------------------------------------------------------------- widgets --
@@ -487,7 +656,7 @@ class Canvas(QWidget):
             for k, c in enumerate(self.studio.cams):
                 if not c.on:
                     continue
-                r = c.rect(a.width(), a.height())
+                r = c.rect(a.width(), a.height(), shown=True)
                 r.translate(a.topLeft())
                 sel = k == self.studio.selected
                 p.setPen(QPen(QColor(255, 255, 255, 200 if sel else 70), 2 if sel else 1, Qt.DashLine))
@@ -504,7 +673,9 @@ class Canvas(QWidget):
             c = self.studio.cams[k]
             if not c.on:
                 continue
-            r = c.rect(a.width(), a.height())
+            if c.disp is not None and c.disp[3] < 0.1:
+                continue
+            r = c.rect(a.width(), a.height(), shown=True)
             r.translate(a.topLeft())
             if r.contains(e.position()):
                 self.drag = (k, e.position() - r.center())
@@ -529,15 +700,14 @@ class Canvas(QWidget):
             self.moved.emit()
 
 
-class Viewer(QDialog):
+class Viewer(QMainWindow):
     """what the viewers see (the exact picture that goes out), with the live status"""
 
     def __init__(self, studio, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("What viewers see")
-        self.setWindowFlag(Qt.Window, True)
         self.resize(960, 600)
-        v = QVBoxLayout(self)
+        body = QWidget()
+        v = QVBoxLayout(body)
         v.setContentsMargins(8, 8, 8, 8)
         self.canvas = Canvas(None, self)
         v.addWidget(self.canvas, 1)
@@ -545,6 +715,7 @@ class Viewer(QDialog):
         self.status.setWordWrap(True)
         v.addWidget(self.status)
         studio.frame.connect(self.canvas.show_image)
+        _glass_window(self, "What viewers see", body, getattr(parent, "win", None))
 
 
 class Connections(QDialog):
@@ -590,7 +761,7 @@ class Connections(QDialog):
             state = QLabel("")
             help_ = QLabel(pf["help"])
             help_.setWordWrap(True)
-            help_.setStyleSheet("color:#9F8BB5; font-size:11px;")
+            help_.setStyleSheet(_themed("color:#9F8BB5; font-size:11px;"))
             g.addWidget(on, 2 * r, 0)
             g.addWidget(url, 2 * r, 1)
             g.addWidget(key, 2 * r, 2)
@@ -642,15 +813,13 @@ class Connections(QDialog):
         self.accept()
 
 
-class LiveWindow(QDialog):
+class LiveWindow(QMainWindow):
     """the Live studio window (File > Live studio)"""
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
-        self.setWindowTitle("Live studio - record or go live")
-        self.setWindowFlag(Qt.Window, True)
-        self.resize(1180, 720)
+        self.resize(1220, 780)
         self.studio = Studio(self)
         self.studio.note.connect(self._note)
         self.sounds = []
@@ -662,11 +831,13 @@ class LiveWindow(QDialog):
         self.started = 0.0
         self.rec_path = None
         self.busy = False
-        root = QHBoxLayout(self)
+        body = QWidget()
+        root = QHBoxLayout(body)
         # ---- left: settings
         side = QScrollArea()
         side.setWidgetResizable(True)
         side.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side.setFrameShape(QScrollArea.NoFrame)
         side.setFixedWidth(360)
         sw = QWidget()
         sv = QVBoxLayout(sw)
@@ -674,7 +845,7 @@ class LiveWindow(QDialog):
 
         def section(title):
             lab = QLabel(title.upper())
-            lab.setStyleSheet("color:#9F8BB5; font-size:11px; font-weight:700; margin-top:8px;")
+            lab.setStyleSheet(_themed("color:#9F8BB5; font-size:11px; font-weight:700; margin-top:8px;"))
             sv.addWidget(lab)
             f = QFormLayout()
             sv.addLayout(f)
@@ -729,6 +900,16 @@ class LiveWindow(QDialog):
         self.mirror.setChecked(True)
         self.mirror.toggled.connect(self._cam_look)
         f.addRow(self.mirror)
+        self.voice_cb = QComboBox()
+        self.voice_cb.setToolTip("The microphone (or mixer input) of the person on this camera: when they talk, "
+                                 "automatic switching shows this camera")
+        self.voice_cb.currentIndexChanged.connect(self._voice_changed)
+        f.addRow("Voice", self.voice_cb)
+        self.find_btn = QPushButton("Find it: the person on this camera speaks now")
+        self.find_btn.setToolTip("Listens to every microphone and mixer input for 4 seconds and pairs the one "
+                                 "with this voice")
+        self.find_btn.clicked.connect(self._find_voice)
+        f.addRow(self.find_btn)
         pr = QHBoxLayout()
         for label, mode in (("Podcast: side by side", "row"), ("Podcast: grid", "grid")):
             b = QPushButton(label)
@@ -737,6 +918,49 @@ class LiveWindow(QDialog):
             b.clicked.connect(lambda _c=False, m=mode: self._arrange(m))
             pr.addWidget(b)
         f.addRow(pr)
+        f = section("Switching cameras")
+        self.sw_mode = QComboBox()
+        self.sw_mode.addItems(["By hand (keys 1-6, 0 = everyone)", "Automatic: who talks (AI)"])
+        self.sw_mode.setToolTip("Automatic: pair each camera with its microphone (Voice) - the camera of the person "
+                                "who talks is shown. Keys 1-6 and 0 still work and win for 8 seconds.")
+        self.sw_mode.currentIndexChanged.connect(self._switch_mode)
+        f.addRow("Switch", self.sw_mode)
+        self.sw_others = QComboBox()
+        self.sw_others.addItems(["Others small", "Others hidden"])
+        self.sw_others.currentIndexChanged.connect(
+            lambda i: setattr(self.studio, "others", "hidden" if i == 1 else "small"))
+        f.addRow("While one talks", self.sw_others)
+        self.voice_note = QLabel("")
+        self.voice_note.setWordWrap(True)
+        self.voice_note.setStyleSheet(_themed("color:#9F8BB5; font-size:11px;"))
+        f.addRow(self.voice_note)
+        f = section("Logo / watermark")
+        lr = QHBoxLayout()
+        self.logo_btn = QPushButton("Choose PNG or SVG …")
+        self.logo_btn.clicked.connect(self._choose_logo)
+        lr.addWidget(self.logo_btn, 1)
+        self.logo_rm = QToolButton()
+        self.logo_rm.setText("✕")
+        self.logo_rm.setToolTip("No logo")
+        self.logo_rm.clicked.connect(lambda: self._set_logo(""))
+        lr.addWidget(self.logo_rm)
+        f.addRow(lr)
+        self.logo_corner = QComboBox()
+        self.logo_corner.addItems(list(CORNERS))
+        self.logo_corner.setCurrentIndex(1)
+        f.addRow("Place", self.logo_corner)
+        self.logo_size = QSlider(Qt.Horizontal)
+        self.logo_size.setRange(3, 40)
+        self.logo_size.setValue(12)
+        f.addRow("Size", self.logo_size)
+        self.logo_op = QSlider(Qt.Horizontal)
+        self.logo_op.setRange(10, 100)
+        self.logo_op.setValue(85)
+        f.addRow("Visible", self.logo_op)
+        for w in (self.logo_corner,):
+            w.currentIndexChanged.connect(self._logo_look)
+        for w in (self.logo_size, self.logo_op):
+            w.valueChanged.connect(self._logo_look)
         f = section("Sound")
         self.mic = QComboBox()
         f.addRow("Microphone / mixer", self.mic)
@@ -799,6 +1023,20 @@ class LiveWindow(QDialog):
         self.canvas = Canvas(self.studio, self)
         self.studio.frame.connect(self.canvas.show_image)
         rv.addWidget(self.canvas, 1)
+        show = QHBoxLayout()
+        show.addWidget(QLabel("Show:"))
+        self.show_btns = []
+        for k, label in [(None, "Everyone (0)")] + [(i, str(i + 1)) for i in range(MAX_CAMS)]:
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.setToolTip("Show this camera big (key " + ("0" if k is None else str(k + 1)) + ")")
+            b.clicked.connect(lambda _c=False, kk=k: self.show_cam(kk))
+            show.addWidget(b)
+            self.show_btns.append((k, b))
+        show.addStretch(1)
+        rv.addLayout(show)
+        self.show_timer = QTimer(self, interval=250, timeout=self._show_state)
+        self.show_timer.start()
         bar = QHBoxLayout()
         b = QPushButton("Connections …")
         b.setToolTip("Your YouTube, Twitch, Facebook, Instagram, TikTok, Kick, X, LinkedIn …")
@@ -819,6 +1057,7 @@ class LiveWindow(QDialog):
         bar.addWidget(self.live_btn)
         rv.addLayout(bar)
         root.addLayout(rv, 1)
+        _glass_window(self, "Digonto Live - record or go live", body, win)
         self.timer = QTimer(self, interval=500, timeout=self._watch)
         self._fill_sources()
         self._size_changed()
@@ -907,6 +1146,7 @@ class LiveWindow(QDialog):
         self.mirror.setChecked(c.mirror)
         for w in widgets:
             w.blockSignals(False)
+        self._fill_voice()
         self.canvas.update()
 
     def _cam_changed(self, idx):
@@ -919,6 +1159,7 @@ class LiveWindow(QDialog):
             return
         self.studio.cams[k].set_device(dev)
         self.which.setItemText(k, self._cam_label(k))
+        self._sound_changed()
         on = sum(1 for c in self.studio.cams if c.on)
         if on >= 3 and self.rm_bg.isChecked():
             self._note(f"{on} cameras with background removal need a strong computer. If the picture stutters, "
@@ -960,6 +1201,166 @@ class LiveWindow(QDialog):
         self.studio.size = live.SIZES[self.size_cb.currentText()]
         self.canvas.update()
 
+    # ---- switching and voices
+    def show_cam(self, k):
+        self.studio.show_camera(k)
+        self._show_state()
+
+    def keyPressEvent(self, e):
+        if Qt.Key_0 <= e.key() <= Qt.Key_6 and not isinstance(self.focusWidget(), QLineEdit):
+            k = e.key() - Qt.Key_0
+            self.show_cam(None if k == 0 else k - 1)
+            return
+        super().keyPressEvent(e)
+
+    def _show_state(self):
+        for k, b in self.show_btns:
+            b.setEnabled(k is None or self.studio.cams[k].on)
+            b.setChecked(self.studio.featured == k)
+
+    def _switch_mode(self, i):
+        self.studio.auto = i == 1
+        if self.studio.auto:
+            self._listen()
+            if not any(c.on and c.voice for c in self.studio.cams):
+                self.voice_note.setText("Pair each camera with its microphone (Camera > Voice) or use 'Find it'.")
+        else:
+            self.voice_note.setText("")
+
+    def _voice_items(self):
+        items = [("Not paired", None)]
+        for d in self.mic_devs:
+            did = bytes(d.id())
+            n = d.maximumChannelCount()
+            items.append((f"{d.description()} (all inputs)" if n > 2 else d.description(), (did, None)))
+            if n > 2:
+                items += [(f"{d.description()} - input {k}", (did, k)) for k in range(1, min(n, 32) + 1)]
+        return items
+
+    def _fill_voice(self):
+        c = self.studio.cams[self.studio.selected]
+        self.voice_cb.blockSignals(True)
+        self.voice_cb.clear()
+        sel = 0
+        for i, (label, key) in enumerate(self._voice_items()):
+            self.voice_cb.addItem(label, key)
+            if key == c.voice:
+                sel = i
+        self.voice_cb.setCurrentIndex(sel)
+        self.voice_cb.blockSignals(False)
+
+    def _voice_changed(self, _i):
+        c = self.studio.cams[self.studio.selected]
+        key = self.voice_cb.currentData()
+        c.voice = tuple(key) if key else None
+        if c.voice and not c.on:
+            self._note("Choose a camera device first, then its voice.")
+        if self.on_air and c.voice and c.voice[0] not in {sd.dev_id for sd in self.sounds}:
+            self._note("This microphone is not part of the running stream: pair it before going live.")
+        self._sound_changed()
+
+    def _detector(self):
+        if self.studio.voice is None:
+            why = voice.available()
+            if why:
+                self.voice_note.setText(why)
+                return None
+            try:
+                self.studio.voice = voice.VoiceDetector()
+            except Exception as e:  # noqa: BLE001
+                self.voice_note.setText(f"Voice AI: {e}")
+                return None
+        return self.studio.voice
+
+    def _listen(self):
+        """each open sound device listens (for the voice AI) to the inputs paired with a camera"""
+        det = self._detector() if any(c.voice for c in self.studio.cams) else self.studio.voice
+        for sd in self.sounds:
+            sd.listen = {c.voice[1] for c in self.studio.cams if c.on and c.voice and c.voice[0] == sd.dev_id}
+            sd.detector = det
+
+    def _find_voice(self):
+        if self.on_air:
+            self._note("Pair the voices before going live.")
+            return
+        det = self._detector()
+        if det is None:
+            return
+        k = self.studio.selected
+        if not self.studio.cams[k].on:
+            self._note("Choose a camera device first.")
+            return
+        extra = []                                  # listen to every input of every sound device
+        open_ids = {sd.dev_id for sd in self.sounds}
+        for d in self.mic_devs:
+            if bytes(d.id()) not in open_ids:
+                try:
+                    extra.append(Sound(d, self))
+                except Exception:  # noqa: BLE001
+                    pass
+        everyone = self.sounds + extra
+        keys = []
+        for sd in everyone:
+            n = sd.fmt.channelCount()
+            sd.listen = {None} if n <= 2 else set(range(1, n + 1))
+            sd.detector = det
+            keys += [(sd.dev_id, ch) for ch in sd.listen]
+        det.forget(keys)
+        score = {key: 0.0 for key in keys}
+        self.find_btn.setEnabled(False)
+        t0 = time.monotonic()
+
+        def tick():
+            left = 4.0 - (time.monotonic() - t0)
+            for key in keys:
+                talking, level, prob = det.status(key)
+                if talking:
+                    score[key] += prob * (level + 60)        # a clear, loud voice wins
+            if left > 0:
+                self.find_btn.setText(f"Listening … speak now ({int(left) + 1})")
+                return
+            timer.stop()
+            for sd in extra:
+                sd.stop()
+                sd.deleteLater()
+            self.find_btn.setEnabled(True)
+            self.find_btn.setText("Find it: the person on this camera speaks now")
+            best = max(score, key=score.get) if score else None
+            if not best or score[best] <= 0:
+                self._note("No voice heard. Speak closer to the microphone and try again.")
+                self._listen()
+                return
+            self.studio.cams[k].voice = best
+            self._fill_voice()
+            self._note(f"Camera {k + 1} is paired with: {self.voice_cb.currentText()}")
+            self._sound_changed()
+        timer = QTimer(self, interval=100, timeout=tick)
+        timer.start()
+
+    # ---- logo
+    def _choose_logo(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Logo", os.path.expanduser("~"),
+                                           "Logos (*.png *.svg *.webp *.jpg *.jpeg)")
+        if f:
+            self._set_logo(f)
+
+    def _set_logo(self, path):
+        self.studio.set_logo(path)
+        self.logo_btn.setText(os.path.basename(path) if path else "Choose PNG or SVG …")
+        self.logo_rm.setEnabled(bool(path))
+        self._logo_look()
+        try:
+            from PySide6.QtCore import QSettings
+            QSettings("Digonto", "Video").setValue("live/logo", path)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _logo_look(self, *_):
+        lg = self.studio.logo
+        lg["corner"] = CORNERS[self.logo_corner.currentText()]
+        lg["size"] = self.logo_size.value() / 100
+        lg["opacity"] = self.logo_op.value() / 100
+
     # ---- sound
     def _fill_sound(self, first=False):
         if self.on_air:
@@ -992,13 +1393,16 @@ class LiveWindow(QDialog):
         for cb in (self.mic, self.sys):
             cb.blockSignals(False)
         self._sound_changed()
+        self._fill_voice()
 
     def _sound_changed(self, *_):
         if self.on_air:
             return
-        for s in self.sounds:
-            s.stop()
+        for sd in self.sounds:
+            sd.stop()
+            sd.deleteLater()
         self.sounds = []
+        opened = {}
         for cb, ch, bar in ((self.mic, self.mic_ch, self.mic_level), (self.sys, self.sys_ch, self.sys_level)):
             bar.setValue(0)
             ch.blockSignals(True)
@@ -1006,22 +1410,37 @@ class LiveWindow(QDialog):
             ch.blockSignals(False)
             self._show_row(ch, False)
             did = cb.currentData()
-            dev = next((d for d in self.mic_devs if bytes(d.id()) == did), None) if did else None
-            if dev is None:
+            if not did or did in opened:
                 continue
-            try:
-                s = Sound(dev, self)
-            except Exception as e:  # noqa: BLE001
-                self._note(f"Sound: {e}")
+            sd = self._open_sound(did)
+            if sd is None:
                 continue
-            s.level.connect(lambda v, b=bar: b.setValue(int(v * 100)))
-            n = s.fmt.channelCount()
+            opened[did] = sd
+            sd.level.connect(lambda v, b=bar: b.setValue(int(v * 100)))
+            n = sd.fmt.channelCount()
             if n > 2:                                    # a mixer / interface with many inputs
                 for label, pick in live.channel_choices(n):
                     ch.addItem(label, pick)
-                ch.currentIndexChanged.connect(lambda _i, snd=s, c=ch: setattr(snd, "pick", c.currentData()))
+                ch.currentIndexChanged.connect(lambda _i, snd=sd, c=ch: setattr(snd, "pick", c.currentData()))
                 self._show_row(ch, True)
-            self.sounds.append(s)
+        for c in self.studio.cams:                       # paired microphones are in the stream too (all inputs)
+            if c.on and c.voice and c.voice[0] not in opened:
+                sd = self._open_sound(c.voice[0])
+                if sd is not None:
+                    opened[c.voice[0]] = sd
+        self._listen()
+
+    def _open_sound(self, did):
+        dev = next((d for d in self.mic_devs if bytes(d.id()) == did), None)
+        if dev is None:
+            return None
+        try:
+            sd = Sound(dev, self)
+        except Exception as e:  # noqa: BLE001
+            self._note(f"Sound: {e}")
+            return None
+        self.sounds.append(sd)
+        return sd
 
     def _show_row(self, w, on):
         w.setVisible(on)

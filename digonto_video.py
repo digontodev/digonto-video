@@ -1445,6 +1445,13 @@ class Main(QMainWindow):
             self.add_files(rest)
 
     def open_path(self, path):
+        if os.path.basename(path).startswith("digonto-live-request"):     # the "Digonto Live" shortcut
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            QTimer.singleShot(0, self.open_live)
+            return self
         if path.lower().endswith(PROJECT_EXT):
             self.load_project(path)
         else:
@@ -2116,8 +2123,19 @@ def main():
         return
     ui.mac_app_name(APP_NAME)
     app = QApplication(sys.argv)
-    if ui.forward_to_running(SLUG, sys.argv[1:]):
+    want_live = "--live" in sys.argv          # the "Digonto Live" shortcut: open the Live studio
+    fwd = sys.argv[1:]
+    if want_live:                             # an open copy gets a small request file and opens its Live studio
+        req = os.path.join(tempfile.gettempdir(), f"digonto-live-request-{os.getpid()}")
+        open(req, "w").close()
+        fwd = [req]
+    if ui.forward_to_running(SLUG, fwd):
         os._exit(0)
+    if want_live:
+        try:
+            os.remove(fwd[0])
+        except OSError:
+            pass
     ui.setup_app(app, APP_NAME, SLUG, ui.app_icon(HERE, SLUG), theme=True)
     from PySide6.QtCore import QEvent
 
@@ -2142,6 +2160,14 @@ def main():
     w.show()
     if opener.pending:
         w.open_paths(opener.pending)
+    if want_live:
+        QTimer.singleShot(300, w.open_live)
+    if sys.platform == "darwin":              # macOS: right-click the Dock icon > Live studio
+        from PySide6.QtWidgets import QMenu as _QMenu
+        dock = _QMenu(w)
+        dock.addAction("Live studio: record or go live", w.open_live)
+        dock.setAsDockMenu()
+        w._dock_menu = dock
     ui.serve_single(SLUG, w, w.open_path)
     rc = app.exec()
     os._exit(rc)

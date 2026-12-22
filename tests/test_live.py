@@ -76,6 +76,37 @@ pcm = subprocess.run([ff, "-v", "error", "-i", os.path.join(tmp, "mixer.mkv"), "
 peak = max(abs(x) for x in struct.unpack(f"<{len(pcm) // 2}h", pcm[:len(pcm) // 2 * 2]))
 assert peak > 3000, peak
 assert media.probe(os.path.join(tmp, "mixer.mkv")).has_audio
+# the director: who talks gets the camera; short words do not cut; silence -> everyone
+from videokit import voice  # noqa: E402
+d = voice.Director()
+seq = [(0.0, {0: (True, -20), 1: (False, -80)}), (1.0, {0: (True, -20), 1: (False, -80)}),
+       (2.5, {0: (False, -80), 1: (True, -18)}), (2.7, {0: (False, -80), 1: (False, -80)}),   # a short "mhm"
+       (3.0, {0: (True, -20), 1: (False, -80)}), (5.0, {0: (False, -80), 1: (True, -18)}),
+       (5.6, {0: (False, -80), 1: (True, -18)}), (9.5, {0: (False, -80), 1: (False, -80)})]
+got = [d.update(t, a) for t, a in seq]
+assert got == [None, 0, 0, 0, 0, 0, 1, None], got
+# the voice AI: speech is talking, noise is not
+if not voice.available():
+    import numpy as np
+    det = voice.VoiceDetector()
+    noise = (np.random.randn(48000 * 3) * 0.05).astype(np.float32)
+    for i in range(0, len(noise), 960):
+        det.push("noise", noise[i:i + 960], 48000)
+    time.sleep(1.5)
+    assert not det.status("noise")[0]
+    wav = os.environ.get("SPEECH_WAV")
+    if wav and os.path.exists(wav):
+        pcm = subprocess.run([ff, "-v", "error", "-i", wav, "-f", "f32le", "-ar", "48000", "-ac", "1", "-"],
+                             capture_output=True).stdout
+        sp = np.frombuffer(pcm, np.float32)
+        talk = n = 0
+        for i in range(0, len(sp), 960):
+            det.push("speech", sp[i:i + 960], 48000)
+            time.sleep(0.005)
+            talk += det.status("speech")[0]
+            n += 1
+        assert talk / n > 0.2, talk / n
+        print("voice AI hears speech", round(talk / n, 2))
 # connections file: only for this user
 c = live.load_connections()
 c["youtube"].update(on=True, key="abcd-1234")
