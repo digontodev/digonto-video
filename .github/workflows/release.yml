@@ -114,8 +114,42 @@ jobs:
           name: digonto-video-${{ matrix.os }}
           path: dist/*
 
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Signing key (GitHub secrets, if there)
+        shell: bash
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > /tmp/release.jks; echo "DG_KEYSTORE=/tmp/release.jks" >> "$GITHUB_ENV"; fi
+      - name: Tests + the APK
+        shell: bash
+        env:
+          DG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DG_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DG_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export DG_VERSION=$(python3 -c 'import json;print(json.load(open("digonto-app.json"))["version"])')
+          cd android
+          gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/*.apk "../dist/digonto-video-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digonto-video-android
+          path: dist/*
+
   release:
-    needs: build
+    needs: [build, android]
     if: startsWith(github.ref, 'refs/tags/') || inputs.publish
     runs-on: ubuntu-24.04
     steps:
@@ -143,6 +177,7 @@ jobs:
             - macOS 13 or newer: `-macos-mchip.dmg` for Apple chip Macs (M1 and newer), `-macos-intel.dmg` for Intel Macs
               First start: System Settings > Privacy & Security > Open Anyway (not signed by Apple yet).
             - Ubuntu 24.04+ / Debian 13+: `-linux.deb` (Intel/AMD), `-linux-arm64.deb` (ARM)
+            - Android 10 or newer: `-android.apk` (edit, go live, podcast)
           files: dist/*
 
   tidy:
