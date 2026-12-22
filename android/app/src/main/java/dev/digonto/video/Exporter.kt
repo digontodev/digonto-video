@@ -19,6 +19,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextOverlay
+import androidx.media3.effect.TextureOverlay
+import androidx.media3.common.C
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -73,22 +75,20 @@ class Exporter(private val ctx: Context, private val film: Film) {
                 .build()
             val fx = ArrayList<Effect>()
             fx.add(size)
-            if (i == 0 && film.title.isNotBlank()) fx.add(OverlayEffect(ImmutableList.of(TitleOverlay(film.title))))
+            if (i == 0 && film.title.isNotBlank()) fx.add(OverlayEffect(ImmutableList.of<TextureOverlay>(TitleOverlay(film.title))))
             EditedMediaItem.Builder(item)
                 .setRemoveAudio(!film.clipSound)
                 .setEffects(Effects(ImmutableList.of(), fx))
                 .build()
         }
         val sequences = ArrayList<EditedMediaItemSequence>()
-        @Suppress("DEPRECATION")
-        sequences.add(EditedMediaItemSequence(videos))
+        sequences.add(if (film.clipSound) EditedMediaItemSequence.withAudioAndVideoFrom(videos) else EditedMediaItemSequence.withVideoFrom(videos))
         film.music?.let { m ->
             val music = EditedMediaItem.Builder(MediaItem.fromUri(m))
                 .setRemoveVideo(true)
                 .setEffects(Effects(ImmutableList.of<AudioProcessor>(volume(film.musicVolume)), ImmutableList.of()))
                 .build()
-            @Suppress("DEPRECATION")
-            sequences.add(EditedMediaItemSequence(listOf(music), /* isLooping= */ true))
+            sequences.add(EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItem(music).setIsLooping(true).build())
         }
         val composition = Composition.Builder(sequences).build()
         val t = Transformer.Builder(ctx)
@@ -115,8 +115,8 @@ class Exporter(private val ctx: Context, private val film: Film) {
 
     private fun volume(v: Float): ChannelMixingAudioProcessor {
         val p = ChannelMixingAudioProcessor()
-        p.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(v))
-        p.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(v))
+        p.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(1, 1).scaleBy(v))
+        p.putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(2, 2).scaleBy(v))
         return p
     }
 }
