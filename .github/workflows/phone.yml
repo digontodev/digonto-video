@@ -25,3 +25,25 @@ jobs:
           name: digonto-video-android-check
           path: android/app/build/outputs/apk/debug/*.apk
           retention-days: 7
+
+  ios:
+    runs-on: macos-15-intel     # builds for iPhone too; Intel Macs wait less on GitHub than Apple-chip ones
+    steps:
+      - uses: actions/checkout@v5
+      - name: XcodeGen (makes the Xcode project from ios/project.yml)
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Build for iPhone (not signed yet - needs the Apple developer account)
+        run: |
+          cd ios
+          xcodebuild -project DigontoVideo.xcodeproj -scheme DigontoVideo -sdk iphoneos -configuration Release \
+            -derivedDataPath build -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | grep -E "error:|warning: .*deprecated|BUILD" | head -80
+          APP=$(find build -name "Digonto Video.app" -type d | head -1)
+          test -n "$APP"
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry digonto-video-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digonto-video-ios-unsigned
+          path: ios/digonto-video-ios-unsigned.ipa
+          retention-days: 7
