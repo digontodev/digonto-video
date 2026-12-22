@@ -30,14 +30,19 @@ jobs:
     runs-on: macos-15-intel     # builds for iPhone too; Intel Macs wait less on GitHub than Apple-chip ones
     steps:
       - uses: actions/checkout@v5
+      - name: Newest Xcode on the machine (HaishinKit needs the iOS 26 SDK)
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "using $X"; sudo xcode-select -s "$X"; xcodebuild -version
       - name: XcodeGen (makes the Xcode project from ios/project.yml)
         run: brew install xcodegen && cd ios && xcodegen
       - name: Build for iPhone (not signed yet - needs the Apple developer account)
         run: |
+          set -o pipefail
           cd ios
           xcodebuild -project DigontoVideo.xcodeproj -scheme DigontoVideo -sdk iphoneos -configuration Release \
             -derivedDataPath build -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | grep -E "error:|warning: .*deprecated|BUILD" | head -80
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -60; exit 1; }
+          grep -E "BUILD SUCCEEDED" build.log
           APP=$(find build -name "Digonto Video.app" -type d | head -1)
           test -n "$APP"
           mkdir -p Payload && cp -R "$APP" Payload/
