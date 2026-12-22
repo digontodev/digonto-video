@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Digonto" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:windowSplashScreenBackground">#1D1548</item>
         <item name="colorPrimary">@color/dg_plum</item>
         <item name="colorPrimaryDark">@color/dg_night</item>
         <item name="colorAccent">@color/dg_accent</item>
