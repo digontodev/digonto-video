@@ -29,7 +29,7 @@ from videokit.timeline import Timeline, tc  # noqa: E402
 
 APP_NAME = "Digonto Video"
 SLUG = "digonto-video"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PROJECT_EXT = ".dvid"
 MEDIA_FILTER = ("Media (" + " ".join("*" + e for e in model.VIDEO_EXT + model.IMAGE_EXT + model.AUDIO_EXT) + ")"
                 ";;Videos (" + " ".join("*" + e for e in model.VIDEO_EXT) + ")"
@@ -50,6 +50,7 @@ class Bridge(QObject):
     frame = Signal(int, str)
     status = Signal(str)
     matte = Signal(str, float, str)          # clip id, 0..1 (or -1 done / -2 failed), message
+    proxy = Signal(str)                      # a cut-out preview video is ready
 
 
 def kind_of(path):
@@ -499,7 +500,7 @@ class Inspector(QStackedWidget):
         self.bg_box = QWidget()
         bgl = QVBoxLayout(self.bg_box)
         bgl.setContentsMargins(0, 0, 0, 0)
-        fb = self._section(bgl, "Background (AI, offline)")
+        fb = self.bg_form = self._section(bgl, "Background (AI, offline)")
         self.bg_kind = QComboBox()
         self.bg_kind.addItems(["Blur the old one", "Colour", "Picture", "Video"])
         self.bg_pick = QPushButton("Choose …")
@@ -651,6 +652,9 @@ class Inspector(QStackedWidget):
 
     def show_for(self, kind, i):
         p = self.win.p
+        if (kind, i) != getattr(self, "_shown", None):
+            self._bg_pending = None
+        self._shown = (kind, i)
         self.loading = True
         try:
             k, it = self.item()
@@ -800,23 +804,29 @@ class Inspector(QStackedWidget):
     BG = ("blur", "color", "image", "video")
 
     def _bg_show(self, c):
-        vid = c.kind == "video" and self.item()[0] == "clip"      # main track (V1) clips
+        vid = c.kind == "video"
+        ov = self.item()[0] == "ov"                 # overlays: the video under it shows through
         self.bg_box.setVisible(vid)
         if not vid:
             return
-        bg = c.bg or {}
+        self.bg_kind.setVisible(not ov)
+        lab = self.bg_form.labelForField(self.bg_kind)
+        if lab:
+            lab.setVisible(not ov)
+        bg = c.bg or getattr(self, "_bg_pending", None) or {}
         self.bg_kind.blockSignals(True)
         self.bg_kind.setCurrentIndex(self.BG.index(bg.get("kind", "blur")) if bg.get("kind") in self.BG else 0)
         self.bg_kind.blockSignals(False)
-        self.bg_pick.setVisible(self.bg_kind.currentIndex() > 0)
+        self.bg_pick.setVisible(self.bg_kind.currentIndex() > 0 and not ov)
         busy = self.bg_job is not None and self.bg_job[0] == c.id
         why = matting.available()
         on = bool(c.bg) and matting.has_matte(c)
         self.bg_btn.setText("Stop" if busy else "Put the background back" if on else "Remove background")
         self.bg_btn.setEnabled(not why and (busy or self.bg_job is None))
         val = bg.get("value", "")
-        self.bg_note.setText(why or ("Working …" if busy else
-                                     (os.path.basename(val) if val and self.bg_kind.currentIndex() > 1 else "")))
+        self.bg_note.setText(why or ("Working …" if busy else "The video under it shows through." if ov and on else
+                                     (os.path.basename(val) if val and self.bg_kind.currentIndex() > 1 and not ov
+                                      else "")))
 
     def _bg_kind_changed(self, idx):
         k, c = self.item()
@@ -881,7 +891,10 @@ class Inspector(QStackedWidget):
         bg = dict(getattr(self, "_bg_pending", None) or {})
         if bg.get("kind") != self.BG[idx]:
             bg = {"kind": self.BG[idx], "value": "#00B140" if idx == 1 else ""}
+        if k == "ov":
+            bg = {"kind": "under", "value": ""}
         if matting.has_matte(c):
+            matting.remember(c)
             self.win.snap(("bg-on", time.time()))
             c.bg = bg
             self.win.edited()
@@ -1110,10 +1123,12 @@ class Main(QMainWindow):
         self.ov_key = None
         self.frame_gen = 0
         self.ov_pix = {}                  # overlay id -> QPixmap for the playing preview
+        self.proxy_jobs = set()           # cut-out preview videos being made
         self.br = Bridge()
         self.br.thumb.connect(self._got_thumb)
         self.br.wave.connect(self._got_wave)
         self.br.frame.connect(self._got_frame)
+        self.br.proxy.connect(self._proxy_ready)
 
         self.player = QMediaPlayer(self)
         self.music_player = QMediaPlayer(self)
@@ -1209,6 +1224,11 @@ class Main(QMainWindow):
             b.clicked.connect(fn)
             tools.addWidget(b)
         tools.addStretch(1)
+        live_btn = QPushButton("●  Live")
+        live_btn.setToolTip("Live studio: record your screen and camera, or go live on YouTube, Twitch, TikTok … "
+                            "(Ctrl+L)")
+        live_btn.clicked.connect(self.open_live)
+        tools.addWidget(live_btn)
         self.export_btn = QPushButton("Export …")
         self.export_btn.setToolTip("Make the video file for YouTube, TikTok, Instagram … (Ctrl+E)")
         ui.primary(self.export_btn)
@@ -1282,6 +1302,9 @@ class Main(QMainWindow):
         act(fm, "Export video …", self.export, "Ctrl+E")
         act(fm, "Save this frame as picture …", self.save_frame, "Ctrl+Shift+E")
         fm.addSeparator()
+        act(fm, "Live studio: record or go live …", self.open_live, "Ctrl+L")
+        act(fm, "Live connections (YouTube, Twitch, TikTok …) …", self.live_connections)
+        fm.addSeparator()
         act(fm, "Exit", self.close, "Ctrl+Q")
         em = mb.addMenu("Edit")
         act(em, "Undo", self.undo, "Ctrl+Z")
@@ -1318,6 +1341,24 @@ class Main(QMainWindow):
         act(vm, "Zoom in", lambda: self.zoom.setValue(int(self.zoom.value() * 1.3) + 1), "Ctrl+=")
         act(vm, "Zoom out", lambda: self.zoom.setValue(int(self.zoom.value() / 1.3)), "Ctrl+-")
         ui.install_help_menu(self, APP_NAME, self.about)
+
+    def open_live(self):
+        if getattr(self, "live", None) is None:
+            try:
+                import digonto_live
+                self.live = digonto_live.LiveWindow(self)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "Live studio", f"The live studio cannot start here:\n{e}")
+                return
+        self.live.show()
+        self.live.raise_()
+        self.live.activateWindow()
+
+    def live_connections(self):
+        import digonto_live
+        digonto_live.Connections(self).exec()
+        if getattr(self, "live", None) is not None:
+            self.live._update_targets()
 
     def about(self):
         html = ("<p>Easy video editing for content creators, like the basics of Premiere: main track with cuts and "
@@ -1802,8 +1843,47 @@ class Main(QMainWindow):
         self.show_at(t, live=True)
         self.update_title()
 
+    def _proxy_size(self):
+        w, h = max(2, self.p.width), max(2, self.p.height)
+        k = 640 / max(w, h)
+        return max(2, int(w * k) // 2 * 2), max(2, int(h * k) // 2 * 2)
+
+    def _proxy_for(self, c):
+        """the ready cut-out preview video of a clip with its background removed ('' = not (yet) there)"""
+        if not (c.kind == "video" and c.bg and c.matte and matting.has_matte(c)):
+            return ""
+        W, H = self._proxy_size()
+        path = render.cutout_proxy_path(c, W, H)
+        if os.path.isfile(path):
+            return path
+        if path not in self.proxy_jobs:
+            self.proxy_jobs.add(path)
+            one = model.Clip.from_dict(c.to_dict())
+
+            def work():
+                try:
+                    render.cutout_proxy(one, W, H)
+                finally:
+                    self.br.proxy.emit(path)
+            threading.Thread(target=work, daemon=True).start()
+        return ""
+
+    def _proxy_ready(self, path):
+        self.proxy_jobs.discard(path)
+        self.cur_clip = None                    # the next tick / show picks the new preview video
+        self.ov_key = None
+        if not self.playing:
+            self.show_at(self.tl.head)
+
     def _ov_pixmap(self, o):
-        pm = self.ov_pix.get(o.id)
+        key = o.id
+        if o.kind == "video" and o.bg and matting.has_matte(o):
+            key = f"{o.id}|cut|{matting.matte_for(o)[0]}|{o.src_in:.2f}"
+        pm = self.ov_pix.get(key)
+        if pm is None and key != o.id:
+            png = os.path.join(matting.cache_dir(), f"s-{abs(hash(key))}.png")
+            pm = QPixmap(png) if os.path.isfile(png) or render.cutout_still(o, o.src_in + 0.3, png) else QPixmap()
+            self.ov_pix[key] = pm
         if pm is None:
             if o.kind == "image":
                 pm = QPixmap(o.src)
@@ -1812,7 +1892,7 @@ class Main(QMainWindow):
                 pm = QPixmap()
                 if png:
                     pm.loadFromData(png)
-            self.ov_pix[o.id] = pm
+            self.ov_pix[key] = pm
         return pm
 
     def show_at(self, t, live=False):
@@ -1829,14 +1909,18 @@ class Main(QMainWindow):
                 self.cur_clip = c.id
         else:
             src_t = (c.src_out - into * c.speed) if c.effects.get("reverse") else (c.src_in + into * c.speed)
-            if self.cur_clip != c.id:
+            proxy = self._proxy_for(c)
+            ckey = c.id + ("|" + proxy if proxy else "")
+            if proxy:                                   # the AI cut-out on its new background (made once)
+                src_t -= c.matte["in"]
+            if self.cur_clip != ckey:
                 self.preview.show_video()
-                self.preview.set_fill(c.fit == "fill")
-                self.player.setSource(QUrl.fromLocalFile(c.src))
+                self.preview.set_fill(c.fit == "fill" and not proxy)
+                self.player.setSource(QUrl.fromLocalFile(proxy or c.src))
                 self.player.setPlaybackRate(c.speed)
                 if self.audio is not None:
                     self.audio.setVolume(0 if c.muted else min(1.0, c.volume))
-                self.cur_clip = c.id
+                self.cur_clip = ckey
                 self.player.setPosition(int(src_t * 1000))
                 (self.player.play if live and not c.effects.get("reverse") else self.player.pause)()
             elif not live or c.effects.get("reverse"):
@@ -1845,7 +1929,8 @@ class Main(QMainWindow):
                 self.player.setPosition(int(src_t * 1000))
         # overlays
         on = [o for o in self.p.overlays if o.start <= t < o.start + o.length]
-        key = tuple((o.id, o.x, o.y, o.scale, o.rotation, o.opacity, o.track) for o in on) + (self.p.width, self.p.height)
+        key = tuple((o.id, o.x, o.y, o.scale, o.rotation, o.opacity, o.track, bool(o.bg)) for o in on) + \
+            (self.p.width, self.p.height)
         if key != self.ov_key:
             self.ov_key = key
             self.preview.show_overlays(on, self._ov_pixmap)

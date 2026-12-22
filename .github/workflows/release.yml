@@ -37,6 +37,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tests/test_bgremove.py
+      - name: Live studio test (stream to an RTMP server + record at once)
+        run: python tests/test_live.py
       - name: Export test (cuts, speed, fades, titles, music, sizes)
         env:
           QT_QPA_PLATFORM: offscreen

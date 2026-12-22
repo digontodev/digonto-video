@@ -1,11 +1,12 @@
 {
   "slug": "digonto-video",
   "name": "Digonto Video",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "comment": "Easy video editor for content creators: cut, titles, music, export for YouTube, TikTok, Instagram",
   "entry": "digonto_video.py",
   "files": [
     "digonto_video.py",
+    "digonto_live.py",
     "videokit",
     "digonto_ui.py",
     "digonto_frame.py",
@@ -19,11 +20,14 @@
   "apt": [
     "libxcb-cursor0",
     "libpulse0",
-    "libpulse-mainloop-glib0"
+    "libpulse-mainloop-glib0",
+    "libxext6",
+    "libxrandr2",
+    "libxfixes3"
   ],
   "macos_min": 13,
   "categories": "AudioVideo;Video;AudioVideoEditing;",
-  "keywords": "video;editor;edit;cut;youtube;tiktok;instagram;reels;shorts;titles;music;",
+  "keywords": "video;editor;edit;cut;youtube;tiktok;instagram;reels;shorts;titles;music;live;stream;streaming;record;screen recorder;webcam;twitch;",
   "wm_class": "digonto-video",
   "mime": [
     "application/x-digonto-video"
@@ -38,5 +42,9 @@
   ],
   "uti": [
     "dev.digonto.video-project"
-  ]
+  ],
+  "mac_plist": {
+    "NSCameraUsageDescription": "Digonto Video uses the camera for live streams and recordings of you.",
+    "NSMicrophoneUsageDescription": "Digonto Video uses the microphone for live streams and recordings."
+  }
 }

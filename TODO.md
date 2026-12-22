@@ -2,8 +2,17 @@
 
 Updated 22 Dec 2026. Tick items off (`- [x]`) or remove them when done.
 
-## Done in 1.1.0
+## Done in 1.2.0
 - [x] Remove background with a small offline AI (Robust Video Matting + ONNX Runtime, inside the installer): new background = blur, colour, picture or video
+- [x] Background removal for overlays (V2/V3) and in the playing preview
+- [x] Live studio: screen / window + camera (AI cut-out, circle, box) in any corner, record + stream to many platforms at once, viewer window, connections
+
+## Live studio: next
+- [ ] Test on real machines: Mac screen-recording permission, Windows camera, Linux Wayland (portal), real YouTube/Twitch/TikTok streams
+- [ ] Computer sound without extra drivers (Windows WASAPI loopback, macOS ScreenCaptureKit audio)
+- [ ] Scenes (switch between "Just chatting", "Game", "Be right back") and a logo / text / chat overlay
+- [ ] Sign in with the platform (OAuth) instead of copying the stream key - needs an app registered with each platform
+- [ ] Show the viewers' chat
 
 ## Next: easy "Premiere" tools (one click each)
 - [ ] Speed ramps: fast, then slow, then fast inside one clip (speed points on the clip, smooth curve)
@@ -14,8 +23,6 @@ Updated 22 Dec 2026. Tick items off (`- [x]`) or remove them when done.
 - [ ] Video effects: glitch, shake, zoom punch, light leaks, film grain, VHS, mirror, RGB split
 - [ ] Keyframes for position, size, turn, see-through (overlays and titles)
 - [ ] Stabilize shaky video (ffmpeg vidstab)
-- [ ] Background removal for overlays (V2/V3): a person on top of the main video
-- [ ] Live preview of the removed background while playing (now: paused preview + export)
 
 ## Next: AI (offline)
 - [ ] Track a face/object so a title or sticker follows it

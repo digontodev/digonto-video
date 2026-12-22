@@ -65,6 +65,15 @@ def matte_for(c):
     return (p, 0.0) if os.path.isfile(p) else None
 
 
+def remember(c):
+    """a matte from the cache (made earlier for this exact part): link it to the clip"""
+    if not getattr(c, "matte", None) and os.path.isfile(matte_path(c)):
+        c.matte = {"path": matte_path(c), "in": c.src_in, "out": c.src_out}
+        if not getattr(c, "src_fps", 0):
+            c.src_fps = probe(c.src).fps or 0.0
+    return bool(getattr(c, "matte", None))
+
+
 def has_matte(c):
     return matte_for(c) is not None
 

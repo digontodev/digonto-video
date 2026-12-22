@@ -33,9 +33,28 @@ for kind, val in (("blur", ""), ("color", "#00B140"), ("image", pic), ("video", 
     d = media.probe(out).duration
     assert d and abs(d - 2.0) < 0.2, (kind, d)
     print("background", kind, "ok")
+# the playing preview: a small cut-out video of the clip on its background
+c.bg = {"kind": "color", "value": "#00B140"}
+prox = render.cutout_proxy(c, 640, 360)
+assert prox and abs((media.probe(prox).duration or 0) - 2.0) < 0.2, prox
+# an overlay (V2) with its background removed: the main video shows through
+o = model.Overlay.from_dict(c.to_dict())
+o.id, o.start, o.bg = "ov1", 0.0, {"kind": "under", "value": ""}
+p2 = model.Project()
+p2.clips.append(model.Clip(pic, 0, 2, "image", False, (320, 180)))
+p2.overlays.append(o)
+out = os.path.join(tmp, "out-overlay.mp4")
+render.export(p2, out)
+assert abs((media.probe(out).duration or 0) - 2.0) < 0.2
+assert render.cutout_still(o, 0.5, os.path.join(tmp, "still.png"))
+# a cut inside the AI part keeps its matte
+p.clips[0].bg = {"kind": "blur", "value": ""}
+assert p.split(1.0, snap=False) and all(matting.has_matte(x) for x in p.clips)
+render.export(p, os.path.join(tmp, "out-split.mp4"))
+print("overlay, preview and cut ok")
 stop = [False]
+c = model.Clip(src, 0.5, 1.5, "video", True, (info.width, info.height))     # a part without a matte yet
 try:
-    matting.drop_matte(c)
     matting.make_matte(c, progress=lambda f: stop.__setitem__(0, True), cancel=lambda: stop[0])
     raise SystemExit("cancel did not stop")
 except InterruptedError:

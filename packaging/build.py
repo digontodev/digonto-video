@@ -293,6 +293,7 @@ def build_dmg(apps, slugs, pkg, frozen, outdir):
                "CFBundleShortVersionString": main["version"], "CFBundleVersion": main["version"],
                "LSMinimumSystemVersion": str(main.get("macos_min", 11)), "NSHighResolutionCapable": True,
                "NSHumanReadableCopyright": "Digonto - digonto.dev - AGPL-3.0"})
+    pl.update(main.get("mac_plist", {}))     # e.g. why the program asks for the camera / microphone
     docs, utis = [], []
     for s in slugs if len(slugs) == 1 else [pkg]:
         a = apps[s]

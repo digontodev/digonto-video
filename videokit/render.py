@@ -291,11 +291,24 @@ def build(project, out, work, preview=False, quality="Standard", audio_only=Fals
         n += 1
         e = o.effects
         f = []
+        src = f"{oi}:v"
+        if o.kind == "video" and o.bg and matting.has_matte(o):     # AI cut-out: the person over the main video
+            mp, off = matting.matte_for(o)
+            args += ["-ss", f"{off:.3f}", "-t", f"{(o.src_out - o.src_in):.3f}", "-i", mp]
+            sw, sh = o.size
+            sf = getattr(o, "src_fps", 0) or fps
+            look = ",".join(_look(e))
+            fl.append(f"[{oi}:v]fps={sf:.4f},{look + ',' if look else ''}scale={sw}:{sh},format=rgba[ovs{k}]")
+            fl.append(f"[{n}:v]scale={sw}:{sh},format=gray[ovm{k}]")
+            fl.append(f"[ovs{k}][ovm{k}]alphamerge[ova{k}]")
+            src = f"ova{k}"
+            n += 1
         if e.get("reverse") and o.kind == "video":
             f.append("reverse")
         f.append(f"setpts=(PTS-STARTPTS)/{o.speed:.5f}" if o.kind != "image" else "setpts=PTS-STARTPTS")
         f.append(f"fps={fps}")
-        f += _look(e)
+        if src == f"{oi}:v":
+            f += _look(e)
         f.append("format=rgba")
         if o.key_green:
             f.append("colorkey=0x00D000:0.32:0.10")
@@ -308,7 +321,7 @@ def build(project, out, work, preview=False, quality="Standard", audio_only=Fals
             f.append(f"colorchannelmixer=aa={max(0.0, o.opacity):.3f}")
         f += [f"trim=duration={L:.3f}"] + _fades(o, L, alpha=True)
         f.append(f"setpts=PTS-STARTPTS+{o.start:.3f}/TB")
-        fl.append(f"[{oi}:v]{','.join(f)}[ov{k}]")
+        fl.append(f"[{src}]{','.join(f)}[ov{k}]")
         fl.append(f"[{last}][ov{k}]overlay=x='W*{o.x:.4f}-w/2':y='H*{o.y:.4f}-h/2':"
                   f"enable='between(t,{o.start:.3f},{o.start + L:.3f})':eof_action=pass[ovo{k}]")
         last = f"ovo{k}"
@@ -507,3 +520,65 @@ def _rm(p):
         os.remove(p)
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------- AI cut-out previews (for the playing preview)
+def _cut_key(c, W, H):
+    m = matting.matte_for(c)
+    bg = dict(c.bg or {})
+    v = bg.get("value", "")
+    if v and os.path.isfile(v):
+        v += f"@{int(os.path.getmtime(v))}"
+    return f"{m[0] if m else ''}|{(c.matte or {}).get('in')}|{bg.get('kind')}|{v}|{W}x{H}|{c.fit}|" \
+           f"{c.effects.get('focus', 0.5)}|v1"
+
+
+def cutout_proxy_path(c, W, H):
+    import hashlib
+    return os.path.join(matting.cache_dir(), "p-" + hashlib.sha1(_cut_key(c, W, H).encode()).hexdigest()[:20] + ".mp4")
+
+
+def cutout_proxy(c, W, H):
+    """a small video of the clip's AI part (the matte's range, 1x speed) on its new background, so the playing
+    preview shows it. Plays from matte["in"]. Returns the path ('' when there is no matte)."""
+    if not (c.kind == "video" and c.bg and matting.has_matte(c) and c.matte):
+        return ""
+    out = cutout_proxy_path(c, W, H)
+    if os.path.isfile(out):
+        return out
+    sub = model.Project()
+    sub.width, sub.height = max(2, W // 2 * 2), max(2, H // 2 * 2)
+    sub.fps = int(round(getattr(c, "src_fps", 0) or 30))
+    sub.loudness = False
+    one = model.Clip.from_dict(c.to_dict())
+    one.src_in, one.src_out, one.speed = c.matte["in"], c.matte["out"], 1.0
+    keep = {"focus": c.effects.get("focus", 0.5)}
+    one.effects = dict(model.EFFECTS)
+    one.effects.update(keep)
+    one.fade_in = one.fade_out = 0.0
+    one.transition = "None"
+    sub.clips = [one]
+    with tempfile.TemporaryDirectory(prefix="digonto-proxy-") as work:
+        cmd = build(sub, out + ".part.mp4", work)
+        cmd = [x if x != "veryfast" else "ultrafast" for x in cmd]
+        rc, err = _run(cmd, one.length)
+    if rc != 0 or not os.path.exists(out + ".part.mp4"):
+        _rm(out + ".part.mp4")
+        return ""
+    os.replace(out + ".part.mp4", out)
+    return out
+
+
+def cutout_still(o, t, png, height=360):
+    """one picture of an overlay with its background removed (see-through PNG) at source time t"""
+    m = matting.matte_for(o)
+    if not m:
+        return False
+    ff = find_ffmpeg()
+    off = max(0.0, m[1] + (t - o.src_in))
+    sw, sh = o.size
+    r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", o.src,
+                        "-ss", f"{off:.3f}", "-i", m[0], "-filter_complex",
+                        f"[0:v]scale={sw}:{sh},format=rgba[a];[1:v]scale={sw}:{sh},format=gray[b];"
+                        f"[a][b]alphamerge,scale=-2:{height}", "-frames:v", "1", png], capture_output=True, **NOWIN)
+    return r.returncode == 0 and os.path.exists(png)
