@@ -151,6 +151,65 @@ def themed_icon(svg_path):
     return icon
 
 
+def _work_colours():
+    """the dark work areas (lists, pages, text fields, lines) in the theme: made from its night / mid colours"""
+    if THEME_NAME not in THEME_LOGO:
+        return {}
+    night, mid, light = THEME_LOGO[THEME_NAME]
+    return {"#15102F": _mix(night, "#000000", 0.25), "#100B26": _mix(night, "#000000", 0.42),
+            "#3B2F6B": _mix(mid, night, 0.55), "#241C4A": _mix(night, mid, 0.18), "#221A3A": _mix(night, mid, 0.15),
+            "#17112A": _mix(night, "#000000", 0.2), "#3A2E52": _mix(mid, night, 0.6), "#1D1548": night,
+            "#9C8FB5": _mix(light, "#B0B0C0", 0.6), "#C9B6DA": _mix(light, "#FFFFFF", 0.7),
+            "#A99FB8": _mix(light, "#B0B0C0", 0.55), "#F3EAF7": _mix(light, "#FFFFFF", 0.93),
+            "#EDE6F4": _mix(light, "#FFFFFF", 0.9), "rgba(255,179,71": "rgba(" + ",".join(
+                str(int(light[i:i + 2], 16)) for i in (1, 3, 5))}
+
+
+def theme_colour(c):
+    """one Dusk colour (#RRGGBB) in the theme: purples and pinks move to the theme's hue, brightness stays"""
+    if THEME_NAME not in THEME_LOGO:
+        return c
+    q = QColor(c)
+    h, sat, val = q.hsvHue(), q.hsvSaturation(), q.value()
+    if h < 0 or sat < 25 or not (230 <= h <= 359 or h <= 10):
+        return c
+    t_mid = QColor(THEME_LOGO[THEME_NAME][1]).hsvHue()
+    t_light = QColor(THEME_LOGO[THEME_NAME][2]).hsvHue()
+    if min(abs(h - t_mid), abs(h - t_light)) <= 25:          # already in the theme's colours: leave it
+        return c
+    shift = t_mid - QColor("#7B2A74").hsvHue()                  # Dusk plum -> the theme's middle colour
+    return QColor.fromHsv((h + shift) % 360, sat, val).name().upper()
+
+
+def _hex_map():
+    m = {a.upper(): b for a, b in _TMAP if a.startswith("#")}
+    m.update({a.upper(): b for a, b in logo_map().items()})
+    m.update({a.upper(): b for a, b in _work_colours().items() if a.startswith("#")})
+    return m
+
+
+def theme_css(text):
+    """any style sheet / page in the Digonto OS theme colours (unchanged on Dusk): one pass, so no colour is
+    changed twice - the theme's own colour list first, every other purple / pink moves to the theme's hue"""
+    if not THEME_NAME:
+        return text
+    import re
+    for a, b in _TMAP:                                     # rgb(...) numbers of the theme list
+        if not a.startswith("#"):
+            text = text.replace(a, b)
+    for a, b in _work_colours().items():
+        if not a.startswith("#"):
+            text = text.replace(a, b)
+    hm = _hex_map()
+    done = {v.upper() for v in hm.values()}
+    return re.sub(r"#[0-9A-Fa-f]{6}\b", lambda m: hm.get(m.group(0).upper()) or (
+        m.group(0) if m.group(0).upper() in done else theme_colour(m.group(0))), text)
+
+
+if THEME_NAME:                     # the colours programs paint with themselves follow the theme too
+    SOLID, FIELD, LINE = (_work_colours().get(c, c) for c in (SOLID, FIELD, LINE))
+
+
 def banner_path():
     """assets/digonto-banner.png, or a copy in the theme colours (made once, kept in ~/.cache/digonto)"""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -410,9 +469,9 @@ def dark_palette():
                       (QPalette.LinkVisited, AMBER_LIGHT), (QPalette.PlaceholderText, "#8F7AA8"),
                       (QPalette.BrightText, "#FFFFFF"), (QPalette.Light, "#4A3A7A"), (QPalette.Midlight, "#3B2F6B"),
                       (QPalette.Mid, "#2E2456"), (QPalette.Dark, "#120C2C"), (QPalette.Shadow, "#000000")):
-        p.setColor(role, QColor(col))
+        p.setColor(role, QColor(theme_css(col) if col.startswith("#") else col))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
-        p.setColor(QPalette.Disabled, role, QColor("#7E6F98"))
+        p.setColor(QPalette.Disabled, role, QColor(theme_colour("#7E6F98")))
     return p
 
 
@@ -558,7 +617,7 @@ QLabel#dgSection {{ color: #BBA6CF; font-size: 11px; font-weight: 700; letter-sp
 QLabel#dgMuted {{ color: {MUTED}; }}
 QWidget#dgSolid {{ background: {SOLID}; }}
 """
-THEME_QSS = tc(THEME_QSS)
+THEME_QSS = theme_css(THEME_QSS)
 
 
 def rim_for(w, h):
@@ -1815,7 +1874,7 @@ def _dusk(css):
 
 def dark_css(css):
     """the dark look for an old light style sheet, in the Digonto Dusk colours"""
-    return tc(_dusk(_dark_css(css)))                       # and in the Digonto OS theme colours
+    return theme_css(_dusk(_dark_css(css)))                # and in the Digonto OS theme colours
 
 
 def _dark_css(css):
