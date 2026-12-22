@@ -144,3 +144,9 @@ jobs:
               First start: System Settings > Privacy & Security > Open Anyway (not signed by Apple yet).
             - Ubuntu 24.04+ / Debian 13+: `-linux.deb` (Intel/AMD), `-linux-arm64.deb` (ARM)
           files: dist/*
+
+  tidy:
+    needs: release
+    uses: ./.github/workflows/tidy.yml
+    permissions:
+      contents: write
