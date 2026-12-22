@@ -1212,6 +1212,166 @@ class _MenuMirror(QObject):
         return False
 
 
+
+# --------------------------------------------------------------------------------------- the opening --
+_OPENING_SHOWN = False
+
+
+class Opening(QWidget):
+    """the Digonto opening when a program starts (like the Suite installer and the phone apps): the sun rises over
+    the water, the Digonto banner (English and Bangla) and the program's name fade in, then the picture slides down
+    and the window comes out of a blur. About 1.25 s, once per start; a click skips it.
+    Off with DIGONTO_NO_OPENING=1 (and in tests without a screen)."""
+
+    LENGTH = 0.9      # seconds of sunrise + banner
+    LEAVE = 0.35      # seconds of sliding down
+
+    @staticmethod
+    def maybe(win, name):
+        global _OPENING_SHOWN
+        if _OPENING_SHOWN or os.environ.get("DIGONTO_NO_OPENING") or QGuiApplication.platformName() in ("offscreen", "minimal"):
+            return None
+        _OPENING_SHOWN = True
+        return Opening(win, name)
+
+    def __init__(self, win, name):
+        super().__init__(win)
+        self.win, self.name = win, name
+        self.t, self.k = 0.0, 0.0
+        self.leaving = False
+        self.banner = QPixmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "digonto-banner.png"))
+        self.clock = QElapsedTimer()
+        self.timer = QTimer(self, interval=16, timeout=self._tick)
+        self.blurred = None
+        win.installEventFilter(self)
+        self.setGeometry(win.rect())
+        self.raise_()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.win and ev.type() == QEvent.Resize:
+            self.setGeometry(self.win.rect())
+        return False
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.raise_()
+        if not self.timer.isActive() and not self.leaving:
+            cw = self.win.centralWidget() if hasattr(self.win, "centralWidget") else None
+            if cw is not None and cw.graphicsEffect() is None:
+                from PySide6.QtWidgets import QGraphicsBlurEffect
+                self.blurred = QGraphicsBlurEffect(cw)
+                self.blurred.setBlurRadius(24)
+                cw.setGraphicsEffect(self.blurred)
+            self.clock.start()
+            self.timer.start()
+
+    def mousePressEvent(self, _):
+        self._leave()
+
+    def _leave(self):
+        if not self.leaving:
+            self.leaving = True
+            self.clock.restart()
+
+    def _tick(self):
+        s = self.clock.elapsed() / 1000.0
+        if not self.leaving:
+            self.t = min(2.1, s * 2.1 / self.LENGTH)          # the installer's 2.1 s story, played faster
+            if s >= self.LENGTH:
+                self._leave()
+        else:
+            self.k = min(1.0, s / self.LEAVE)
+            e = 1 - (1 - self.k) ** 2
+            if self.blurred is not None:
+                self.blurred.setBlurRadius(24 * (1 - e))
+            if self.k >= 1.0:
+                self.timer.stop()
+                cw = self.win.centralWidget() if hasattr(self.win, "centralWidget") else None
+                if cw is not None and self.blurred is not None and cw.graphicsEffect() is self.blurred:
+                    cw.setGraphicsEffect(None)
+                self.win.removeEventFilter(self)
+                self.deleteLater()
+                return
+        self.update()
+
+    def paintEvent(self, _):
+        w, h = self.width(), self.height()
+        e = 1 - (1 - self.k) ** 2
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(1.0 - e)
+        p.translate(0, h * 0.3 * e)
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(self.rect()), Frame.RADIUS, Frame.RADIUS)
+        p.setClipPath(clip)
+        t = self.t
+        sky = QLinearGradient(0, 0, 0, h)
+        sky.setColorAt(0, QColor(NIGHT)); sky.setColorAt(0.6, QColor("#4A1F6E")); sky.setColorAt(1, QColor("#8A2150"))
+        p.fillRect(self.rect(), sky)
+        horizon = h * 0.62
+        rise = min(1.0, t / 1.2)
+        ease = 1 - (1 - rise) ** 3
+        r = max(30.0, min(w, h) * 0.07)
+        sy = horizon + r - ease * (r + 30)
+        glow = QRadialGradient(QPointF(w / 2, sy), max(w, h) * 0.45)
+        glow.setColorAt(0, QColor(255, 176, 90, int(160 * ease)))
+        glow.setColorAt(1, QColor(255, 111, 142, 0))
+        p.fillRect(self.rect(), glow)
+        p.save()
+        p.setClipRect(QRectF(0, 0, w, horizon), Qt.IntersectClip)
+        g = QLinearGradient(0, sy - r, 0, sy + r)
+        g.setColorAt(0, QColor("#FFB05A")); g.setColorAt(1, QColor("#FF6F8E"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(g)
+        p.drawEllipse(QPointF(w / 2, sy), r, r)
+        p.restore()
+        p.setPen(Qt.NoPen)
+        for i in range(40):
+            x = ((i * 89) % 400) / 400 * w
+            y = ((i * 53) % 97) / 97 * horizon * 0.75 + 6
+            a = int((60 + 70 * math.sin(t * 2.2 + i)) * (1.15 - ease))
+            p.setBrush(QColor(255, 255, 255, max(0, min(255, a))))
+            d = 1.7 if i % 5 == 0 else 1.2
+            p.drawEllipse(QPointF(x, y), d, d)
+        water = QLinearGradient(0, horizon, 0, h)
+        water.setColorAt(0, QColor(110, 30, 90)); water.setColorAt(1, QColor(NIGHT))
+        p.fillRect(QRectF(0, horizon, w, h - horizon), water)
+        p.setPen(QPen(QColor(255, 190, 130, 220), 2))
+        p.drawLine(QPointF(0, horizon), QPointF(w, horizon))
+        for k in range(9):
+            y = horizon + 10 + k * k * 4.5
+            amp = 1.5 + k * 0.6
+            path = QPainterPath()
+            path.moveTo(0, y)
+            for x in range(0, w + 10, 10):
+                path.lineTo(x, y + amp * math.sin(x / (30.0 + k * 6) + t * (1.2 + k * 0.25) + k))
+            p.setPen(QPen(QColor(255, 160, 120, max(10, 80 - k * 8)), 1.2))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        vis = max(0.0, min(1.0, (horizon - (sy - r)) / (2 * r)))
+        p.setPen(Qt.NoPen)
+        for k in range(12):
+            rw = (r * 1.6 - k * 6) + 6 * math.sin(t * 3 + k * 1.7)
+            if rw <= 4:
+                continue
+            p.setBrush(QColor(255, 180, 110, max(0, int((150 - k * 11) * vis))))
+            yy = horizon + 6 + k * (6 + k * 0.8)
+            p.drawRoundedRect(QRectF(w / 2 - rw / 2 + 3 * math.sin(t * 2 + k), yy, rw, 2.6), 1.3, 1.3)
+        fade = max(0.0, min(1.0, (t - 0.9) / 0.7))
+        if fade > 0 and not self.banner.isNull():
+            p.setOpacity((1.0 - e) * fade)
+            bw = min(w * 0.6, 320.0)
+            bh = self.banner.height() * bw / self.banner.width()
+            top = h * 0.2 + (1 - fade) * 12
+            p.drawPixmap(QRectF((w - bw) / 2, top, bw, bh), self.banner, QRectF(self.banner.rect()))
+            p.setPen(QColor(255, 255, 255))
+            f = QFont(self.font())
+            f.setPointSizeF(13.5)
+            f.setWeight(QFont.DemiBold)
+            p.setFont(f)
+            p.drawText(QRectF(0, h * 0.8, w, 30), Qt.AlignCenter, self.name)
+
 class Frame(QObject):
     """turns a QMainWindow / QWidget into the Digonto glass window with our title bar.
     The window's central part keeps its own layout; put `frame.titlebar` at the top yourself, or let the frame do it
@@ -1252,6 +1412,8 @@ class Frame(QObject):
             self._wrap_mainwindow()
         win.installEventFilter(self)
         self._watching = False                             # see _watch_cursor
+        # the Digonto opening the first time a program shows its window (once per start)
+        QTimer.singleShot(0, lambda: Opening.maybe(win, name))
         self._margins()
         # the transparency level follows Digonto Settings at once (no polling)
         self.watch = QFileSystemWatcher(self)
