@@ -293,6 +293,7 @@ def build_dmg(apps, slugs, pkg, frozen, outdir):
                "CFBundleShortVersionString": main["version"], "CFBundleVersion": main["version"],
                "LSMinimumSystemVersion": str(main.get("macos_min", 11)), "NSHighResolutionCapable": True,
                "NSHumanReadableCopyright": "Digonto - digonto.dev - AGPL-3.0"})
+    pl.update(main.get("mac_plist", {}))     # e.g. why the program asks for the camera / microphone
     docs, utis = [], []
     for s in slugs if len(slugs) == 1 else [pkg]:
         a = apps[s]
@@ -384,6 +385,11 @@ def build_exe(apps, slugs, pkg, frozen, outdir):
             reg += [f'Root: HKCU; Subkey: "Software\\Classes\\{e}"; ValueType: string; ValueName: ""; ValueData: "{prog}"; Flags: uninsdeletevalue',
                     f'Root: HKCU; Subkey: "Software\\Classes\\{prog}"; ValueType: string; ValueName: ""; ValueData: "{a["name"]} file"; Flags: uninsdeletekey',
                     f'Root: HKCU; Subkey: "Software\\Classes\\{prog}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: "{cmdline}"']
+    for sc in main.get("win_shortcuts", []):      # extra start-menu / desktop shortcuts (Digonto Live)
+        icon = f'; IconFilename: "{{app}}\\_internal\\apps\\{pkg}\\assets\\{pkg}.ico"' if icon_file(main, "ico") else ""
+        lines.append(f'Name: "{{group}}\\{sc["name"]}"; Filename: "{{app}}\\{exe}"; Parameters: "{sc["args"]}"{icon}')
+        lines.append(f'Name: "{{autodesktop}}\\{sc["name"]}"; Filename: "{{app}}\\{exe}"; Parameters: "{sc["args"]}"{icon}; '
+                     'Tasks: desktopicon')
     lines.append(f'Name: "{{group}}\\Uninstall {main["name"]}"; Filename: "{{uninstallexe}}"')
     if reg:
         lines += ["", "[Registry]"] + reg

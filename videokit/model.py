@@ -61,6 +61,9 @@ class Clip:
         self.effects = dict(EFFECTS)
         self.transition = "None"         # into the next clip
         self.trans_dur = 0.8
+        self.bg = None                   # background removed (AI): {"kind": blur|color|image|video, "value": ...}
+        self.src_fps = 0.0               # frames per second of the source (set when the matte is made)
+        self.matte = None                # {"path", "in", "out"}: the AI matte and the part of the file it covers
 
     @property
     def length(self):

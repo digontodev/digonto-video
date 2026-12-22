@@ -1,0 +1,13 @@
+# Digonto Video - the offline AI engine for "Remove background" (ONNX Runtime, MIT licence).
+# Installed with --no-deps: it only needs numpy (already in requirements.txt) to run the model.
+# Macs use 1.23.2: the last version for Intel Macs, and the newer ones need macOS 14 (the app supports macOS 13).
+# pip install --require-hashes --no-deps --only-binary=:all: -r requirements-ai.txt
+
+onnxruntime==1.32.0 ; sys_platform != 'darwin' \
+    --hash=sha256:99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8 \
+    --hash=sha256:e36c187006e7a7c8b8d6d57f1a209dd63f52430dca6c282b177718ad6b841054 \
+    --hash=sha256:efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40 \
+    --hash=sha256:64d394c69d561af3efd4d4f49dcac8f11d0ce135a20701c16d53b74056cd4cf8
+onnxruntime==1.23.2 ; sys_platform == 'darwin' \
+    --hash=sha256:b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321 \
+    --hash=sha256:218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b
