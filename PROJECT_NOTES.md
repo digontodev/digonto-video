@@ -47,3 +47,7 @@ Updated 22 Dec 2026. Context and rules: [CONTEXT.md](CONTEXT.md).
 - macOS: Info.plist camera/microphone texts via "mac_plist" in digonto-app.json (build.py); screen recording asks
   by itself. Ad-hoc signing: macOS may ask again after an update.
 - Test: `tests/test_live.py` (ffmpeg as the RTMP server, a broken second target, recording, keys file).
+- Cameras: `Cam` objects (up to 6, `MAX_CAMS`), each with its own QCamera session, look, place and LiveMatter thread.
+  `Studio.arrange("row"|"grid")` = podcast layouts. QMediaDevices videoInputsChanged / audioInputsChanged refresh the
+  lists (sound only when not on air). Mixers: QAudioSource opened with all inputs (maximumChannelCount);
+  `live.pan_filter` picks inputs (e.g. 3+4) or mixes all to stereo.

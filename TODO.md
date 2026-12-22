@@ -6,6 +6,7 @@ Updated 22 Dec 2026. Tick items off (`- [x]`) or remove them when done.
 - [x] Remove background with a small offline AI (Robust Video Matting + ONNX Runtime, inside the installer): new background = blur, colour, picture or video
 - [x] Background removal for overlays (V2/V3) and in the playing preview
 - [x] Live studio: screen / window + camera (AI cut-out, circle, box) in any corner, record + stream to many platforms at once, viewer window, connections
+- [x] Up to 6 cameras (podcast: side by side / grid), devices plugged in or out appear by themselves, mixer input choice (e.g. 3 + 4)
 
 ## Live studio: next
 - [ ] Test on real machines: Mac screen-recording permission, Windows camera, Linux Wayland (portal), real YouTube/Twitch/TikTok streams
@@ -29,8 +30,19 @@ Updated 22 Dec 2026. Tick items off (`- [x]`) or remove them when done.
 - [ ] Auto vertical (keep the person in the middle when making 9:16 from 16:9)
 - [ ] Smart mode: pick music + cut on the beat + auto speed ramps + captions, in one step
 
-## Phone apps (new app, later)
-- [ ] Digonto Video for Android and iPhone: shared Kotlin (Compose Multiplatform), same project file (.dvid); iPhone needs an Apple Developer account (99 USD a year)
+## Phone apps: Digonto Video for Android and iPhone / iPad (start: after the accounts are ready)
+Same features as the desktop app, in `mobile/` of this repo (like Sync's `android/`):
+- [ ] Shared code: Kotlin Multiplatform + Compose Multiplatform (one UI for Android and iOS), same project file (.dvid)
+- [ ] Editor: timeline, cuts, speed, titles, music, colour, export presets (Android Media3 Transformer, iOS AVFoundation)
+- [ ] AI background removal: the same RVM model with ONNX Runtime Mobile (Android AAR, iOS framework), offline
+- [ ] Live studio: camera(s) + screen (Android MediaProjection, iOS ReplayKit broadcast extension: the whole screen,
+      iPhone has no "one window"), RTMP(S) to the same platforms (RootEncoder on Android, HaishinKit on iOS),
+      same connections, viewer screen
+- [ ] External cameras: Android USB (UVC) cameras; iPad with USB-C camera (iPadOS 17+); iPhone uses its own cameras
+      (front + back at once on newer models). External mics / mixers: USB audio on both
+- [ ] Accounts: Apple Developer Program (99 USD a year) + Google Play Console (25 USD once). New personal Play
+      accounts: closed test with 12 testers for 14 days before the app can go public
+- [ ] With the Apple account also: sign + notarize all Digonto Mac apps (no more "Open Anyway")
 
 ## Other
 - [ ] Timeline and preview area: theme colours

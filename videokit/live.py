@@ -170,6 +170,29 @@ def video_args(enc, fps, kbps, record_only):
     return a + ["-g", g, "-keyint_min", g, "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-profile:v", "high"]
 
 
+def channel_choices(n):
+    """what can be picked from a mixer / audio interface with n inputs: [(label, pick)]"""
+    if n <= 2:
+        return [("All", None)]
+    out = [(f"All {n} mixed", None)]
+    out += [(f"{k} + {k + 1} (stereo)", (k, k + 1)) for k in range(1, n, 2)]
+    out += [(f"{k} only", (k,)) for k in range(1, n + 1)]
+    return out
+
+
+def pan_filter(channels, pick):
+    """ffmpeg filter that takes the picked inputs (1-based) as stereo, or mixes all of a many-channel device"""
+    if pick:
+        a = pick[0] - 1
+        b = (pick[1] if len(pick) > 1 else pick[0]) - 1
+        return f"pan=stereo|c0=c{a}|c1=c{b}"
+    if channels > 2:                         # all inputs: odd ones left, even ones right, not louder than one
+        left = "+".join(f"c{k}" for k in range(0, channels, 2))
+        right = "+".join(f"c{k}" for k in range(1, channels, 2))
+        return f"pan=stereo|c0={left}|c1={right},volume={1 / ((channels + 1) // 2):.3f}"
+    return ""
+
+
 # ---------------------------------------------------------------- the running encoder
 def _free_port():
     s = socket.socket()
@@ -182,8 +205,9 @@ def _free_port():
 class AudioFeed:
     """one sound source -> ffmpeg (raw PCM over a local socket). push(bytes) from any thread."""
 
-    def __init__(self, rate=48000, channels=2, fmt="s16le"):
+    def __init__(self, rate=48000, channels=2, fmt="s16le", pick=None):
         self.rate, self.channels, self.fmt = rate, channels, fmt
+        self.pick = pick                     # mixer inputs to use, e.g. (3, 4) or (1,); None = all, mixed to stereo
         self.port = _free_port()
         self.q = queue.Queue(maxsize=400)
         self.alive = True
@@ -263,12 +287,23 @@ class Encoder:
             a += ["-re", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]  # platforms want a sound track (-re:
             #                                                                         silence at real-time speed)
             amap = "1:a"
-        elif len(self.audio) == 1:
-            amap = "1:a"
         else:
-            ins = "".join(f"[{k + 1}:a]" for k in range(len(self.audio)))
-            fl = f"{ins}amix=inputs={len(self.audio)}:duration=longest:normalize=0[aout]"
-            amap = "[aout]"
+            parts, names = [], []
+            for k, f in enumerate(self.audio):
+                pan = pan_filter(f.channels, f.pick)
+                if pan:
+                    parts.append(f"[{k + 1}:a]{pan}[ap{k}]")
+                    names.append(f"[ap{k}]")
+                else:
+                    names.append(f"[{k + 1}:a]")
+            if len(self.audio) > 1:
+                parts.append(f"{''.join(names)}amix=inputs={len(self.audio)}:duration=longest:normalize=0[aout]")
+                amap = "[aout]"
+            elif parts:
+                amap = names[0]
+            else:
+                amap = "1:a"
+            fl = ";".join(parts)
         if fl:
             a += ["-filter_complex", fl]
         a += ["-map", "0:v", "-map", amap]

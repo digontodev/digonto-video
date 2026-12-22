@@ -56,6 +56,26 @@ for _ in range(60):
 enc.stop()
 d = media.probe(os.path.join(tmp, "quiet.mkv")).duration
 assert d and d < 4, d
+# a mixer with 8 inputs: only inputs 3 + 4 are used, as stereo
+mix = live.AudioFeed(48000, 8, "s16le", pick=(3, 4))
+enc = live.Encoder((320, 180), 30, [], record=os.path.join(tmp, "mixer.mkv"), audio=[mix])
+enc.start()
+n = 0
+for _ in range(60):
+    enc.feed(bytes(320 * 180 * 4))
+    frame8 = b""
+    for i in range(1600):
+        v = int(9000 * math.sin(2 * math.pi * 440 * (n + i) / 48000))
+        frame8 += struct.pack("<8h", 0, 0, v, v, 0, 0, 0, 0)          # sound only on inputs 3 and 4
+    n += 1600
+    mix.push(frame8)
+    time.sleep(1 / 30)
+enc.stop()
+pcm = subprocess.run([ff, "-v", "error", "-i", os.path.join(tmp, "mixer.mkv"), "-f", "s16le", "-ac", "2", "-"],
+                     capture_output=True).stdout
+peak = max(abs(x) for x in struct.unpack(f"<{len(pcm) // 2}h", pcm[:len(pcm) // 2 * 2]))
+assert peak > 3000, peak
+assert media.probe(os.path.join(tmp, "mixer.mkv")).has_audio
 # connections file: only for this user
 c = live.load_connections()
 c["youtube"].update(on=True, key="abcd-1234")

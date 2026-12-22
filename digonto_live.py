@@ -11,7 +11,7 @@ import time
 
 from PySide6.QtCore import QObject, QRectF, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtMultimedia import (QAudioFormat, QAudioSource, QCamera, QCameraDevice, QMediaCaptureSession,
+from PySide6.QtMultimedia import (QAudioFormat, QAudioSource, QCamera, QMediaCaptureSession,
                                   QMediaDevices, QScreenCapture, QVideoSink, QWindowCapture)
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea,
@@ -27,6 +27,7 @@ except Exception:  # noqa: BLE001
     _SUN, _PINK = "#D8456A", "#7B2A74"
 
 SHAPES = ["Cut-out (just me)", "Circle", "Rounded box", "Box"]
+MAX_CAMS = 6
 CORNERS = {"Top left": (0, 0), "Top right": (1, 0), "Bottom left": (0, 1), "Bottom right": (1, 1)}
 
 
@@ -49,6 +50,164 @@ def _qimage_rgb(img, side):
 
 
 # ------------------------------------------------------------------------------------------------ engine --
+class Cam(QObject):
+    """one camera on the picture: its device, look and place; background removal in its own thread"""
+    note = Signal(str)
+
+    def __init__(self, studio, pos, size):
+        super().__init__(studio)
+        self.studio = studio
+        self.on = False
+        self.remove_bg = True
+        self.shape = 0
+        self.size = size                    # part of the picture height
+        self.pos = pos                      # centre, 0..1
+        self.mirror = True
+        self.dev_id = b""
+        self.lock = threading.Lock()
+        self.frame = None                   # newest QVideoFrame / QImage
+        self.image = None                   # ready to draw (background removed if wanted)
+        self.seq = 0
+        self.matter = None
+        self.matter_error = ""
+        self.session = QMediaCaptureSession(self)
+        self.sink = QVideoSink(self)
+        self.session.setVideoSink(self.sink)
+        self.sink.videoFrameChanged.connect(self._in)
+        self.camera = None
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def set_device(self, dev):
+        if self.camera is not None:
+            self.camera.stop()
+            self.camera.deleteLater()
+            self.camera = None
+        with self.lock:
+            self.frame = None
+            self.image = None
+        if self.matter:
+            self.matter.reset()
+        if dev is None or dev.isNull():
+            self.on = False
+            self.dev_id = b""
+            return
+        self.on = True
+        self.dev_id = bytes(dev.id())
+        self.camera = QCamera(dev, self)
+        best = None
+        for f in dev.videoFormats():                 # about 720p at 30 frames a second is plenty
+            r = f.resolution()
+            score = abs(r.height() - 720) + (0 if f.maxFrameRate() >= 29 else 500)
+            if best is None or score < best[0]:
+                best = (score, f)
+        if best:
+            self.camera.setCameraFormat(best[1])
+        cam = self.camera
+        cam.errorOccurred.connect(lambda *_a: self.note.emit("Camera: " + cam.errorString()))
+        self.session.setCamera(cam)
+        cam.start()
+
+    def _in(self, f):
+        with self.lock:
+            self.frame = f
+            self.seq += 1
+
+    def set_test_frame(self, img):
+        with self.lock:
+            self.frame = img
+            self.seq += 1
+        self.on = True
+
+    def _loop(self):
+        seen = -1
+        while self.studio.running:
+            with self.lock:
+                f, seq = self.frame, self.seq
+            if f is None or seq == seen or not self.on:
+                time.sleep(0.005)
+                continue
+            seen = seq
+            img = Studio._to_image(f)
+            if img is None:
+                continue
+            if self.mirror:
+                img = img.mirrored(True, False)
+            if self.remove_bg:
+                try:
+                    if self.matter is None:
+                        self.matter = live.LiveMatter()
+                    arr, small = _qimage_rgb(img, live.LiveMatter.SIDE)
+                    a = self.matter.alpha(arr)
+                    alpha = QImage(a.tobytes(), a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8).copy()
+                    out = small.convertToFormat(QImage.Format_ARGB32)
+                    out.setAlphaChannel(alpha)
+                    img = out
+                except Exception as e:  # noqa: BLE001
+                    if not self.matter_error:
+                        self.matter_error = str(e)
+                        self.note.emit("Background removal: " + str(e))
+                    self.remove_bg = False
+            elif max(img.width(), img.height()) > 1280:
+                img = img.scaled(1280, 1280, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            with self.lock:
+                self.image = img
+
+    def rect(self, W, H, img=None):
+        """where this camera goes on a W x H picture"""
+        if img is None:
+            with self.lock:
+                img = self.image
+        ar = (img.width() / max(1, img.height())) if img is not None else 16 / 9
+        if self.shape == 1:
+            ar = 1.0
+        h = H * self.size
+        w = h * ar
+        if w > W * 0.95:
+            w = W * 0.95
+            h = w / ar
+        cx, cy = self.pos
+        x = min(max(0.0, cx * W - w / 2), W - w)
+        y = min(max(0.0, cy * H - h / 2), H - h)
+        return QRectF(x, y, w, h)
+
+    def draw(self, p, W, H):
+        with self.lock:
+            cam = self.image
+        if not self.on or cam is None:
+            return
+        r = self.rect(W, H, cam)
+        src = QRectF(0, 0, cam.width(), cam.height())
+        if self.shape == 1:                                 # circle: the middle square of the camera
+            s = min(cam.width(), cam.height())
+            src = QRectF((cam.width() - s) / 2, (cam.height() - s) / 2, s, s)
+        if self.shape == 0:
+            p.drawImage(r, cam, src)
+            return
+        path = QPainterPath()
+        if self.shape == 1:
+            path.addEllipse(r)
+        elif self.shape == 2:
+            path.addRoundedRect(r, r.height() * 0.08, r.height() * 0.08)
+        else:
+            path.addRect(r)
+        p.save()
+        p.setClipPath(path)
+        if self.remove_bg:                                  # a soft brand gradient behind you
+            g = QLinearGradient(r.topLeft(), r.bottomRight())
+            g.setColorAt(0, QColor(_PINK))
+            g.setColorAt(1, QColor(_SUN))
+            p.fillRect(r, g)
+        p.drawImage(r, cam, src)
+        p.restore()
+        p.setPen(QPen(QColor(255, 255, 255, 220), max(2.0, H / 270)))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+
+    def stop(self):
+        if self.camera:
+            self.camera.stop()
+
+
 class Studio(QObject):
     """captures, composes and hands the picture to the encoder. No widgets: testable without a screen."""
     frame = Signal(QImage)                  # the composed picture (small copy for the previews)
@@ -59,21 +218,10 @@ class Studio(QObject):
         self.size = (1920, 1080)
         self.fps = 30
         self.source = ("screen", 0)         # ("screen", n) | ("window", n) | ("none", 0)
-        self.cam_on = True
-        self.remove_bg = True
-        self.shape = 0
-        self.cam_size = 0.42                # part of the picture height
-        self.cam_pos = (0.83, 0.74)         # centre of the camera, 0..1
-        self.mirror = True
         self.bg_colour = QColor("#15102F")
         self.encoder = None
         self.lock = threading.Lock()
         self.screen_frame = None            # newest QVideoFrame / QImage of the screen or window
-        self.cam_frame = None               # newest camera QVideoFrame / QImage
-        self.cam_image = None               # camera picture ready to draw (background removed if wanted)
-        self.cam_seq = 0
-        self.matter = None
-        self.matter_error = ""
         self.running = True
         self.capturing = False
         # capture objects
@@ -85,14 +233,14 @@ class Studio(QObject):
         self.window_cap = QWindowCapture(self)
         self.screen_cap.errorOccurred.connect(lambda *_a: self.note.emit(self._cap_error()))
         self.window_cap.errorOccurred.connect(lambda *_a: self.note.emit(self._cap_error()))
-        self.cam_session = QMediaCaptureSession(self)
-        self.cam_sink = QVideoSink(self)
-        self.cam_session.setVideoSink(self.cam_sink)
-        self.cam_sink.videoFrameChanged.connect(self._cam_in)
-        self.camera = None
+        self.running = True
+        spots = [(0.83, 0.74), (0.17, 0.74), (0.83, 0.26), (0.17, 0.26), (0.5, 0.74), (0.5, 0.26)]
+        self.cams = [Cam(self, spots[k], 0.42 if k == 0 else 0.3) for k in range(MAX_CAMS)]   # up to 6 (podcast)
+        for c in self.cams:
+            c.note.connect(self.note.emit)
         self.windows = []
+        self.selected = 0                   # the camera being set up
         threading.Thread(target=self._compose_loop, daemon=True).start()
-        threading.Thread(target=self._camera_loop, daemon=True).start()
 
     # ---- sources
     def _cap_error(self):
@@ -117,7 +265,7 @@ class Studio(QObject):
             if "digonto video" in name.lower():
                 continue
             out.append((f"Window: {name[:60]}", ("window", k)))
-        out.append(("Only my camera", ("none", 0)))
+        out.append(("Only my cameras", ("none", 0)))
         return out
 
     def set_source(self, src):
@@ -140,51 +288,42 @@ class Studio(QObject):
             self.scr_session.setWindowCapture(self.window_cap)
             self.window_cap.setActive(True)
 
-    def set_camera(self, dev):
-        if self.camera is not None:
-            self.camera.stop()
-            self.camera.deleteLater()
-            self.camera = None
-        with self.lock:
-            self.cam_frame = None
-            self.cam_image = None
-        if self.matter:
-            self.matter.reset()
-        if dev is None or dev.isNull():
-            self.cam_on = False
-            return
-        self.cam_on = True
-        self.camera = QCamera(dev, self)
-        best = None
-        for f in dev.videoFormats():                 # about 720p at 30 frames a second is plenty for a bubble
-            r = f.resolution()
-            score = abs(r.height() - 720) + (0 if f.maxFrameRate() >= 29 else 500)
-            if best is None or score < best[0]:
-                best = (score, f)
-        if best:
-            self.camera.setCameraFormat(best[1])
-        self.camera.errorOccurred.connect(lambda *_a: self.note.emit("Camera: " + self.camera.errorString()))
-        self.cam_session.setCamera(self.camera)
-        self.camera.start()
-
     def _screen_in(self, f):
         with self.lock:
             self.screen_frame = f
 
-    def _cam_in(self, f):
-        with self.lock:
-            self.cam_frame = f
-            self.cam_seq += 1
-
-    def set_test_frames(self, screen=None, cam=None):
-        """tests: QImages instead of a real screen / camera"""
-        with self.lock:
-            if screen is not None:
+    def set_test_frames(self, screen=None, cam=None, cams=None):
+        """tests: QImages instead of a real screen / cameras"""
+        if screen is not None:
+            with self.lock:
                 self.screen_frame = screen
-            if cam is not None:
-                self.cam_frame = cam
-                self.cam_seq += 1
-                self.cam_on = True
+        if cam is not None:
+            self.cams[0].set_test_frame(cam)
+        for k, img in (cams or {}).items():
+            self.cams[k].set_test_frame(img)
+
+    def arrange(self, mode):
+        """podcast layouts for the cameras that are on: 'row' (side by side) or 'grid'"""
+        on = [c for c in self.cams if c.on]
+        n = len(on)
+        if not n:
+            return
+        W, H = self.size
+        cols = n if mode == "row" else (1 if n == 1 else 2 if n <= 4 else 3)
+        rows = (n + cols - 1) // cols
+        cell_w, cell_h = 1.0 / cols, 1.0 / rows
+        for k, c in enumerate(on):
+            r, col = divmod(k, cols)
+            left = (cols - min(cols, n - r * cols)) * cell_w / 2       # centre a last row that is not full
+            c.pos = (left + (col + 0.5) * cell_w, (r + 0.5) * cell_h)
+            if c.shape == 1:
+                c.size = min(cell_h, cell_w * W / H) * 0.9
+            else:
+                ar = 16 / 9
+                with c.lock:
+                    if c.image is not None:
+                        ar = c.image.width() / max(1, c.image.height())
+                c.size = min(cell_h * (0.98 if c.shape else 1.0), cell_w * W / H / ar * 0.98)
 
     @staticmethod
     def _to_image(f):
@@ -198,67 +337,11 @@ class Studio(QObject):
             return None
         return img if not img.isNull() else None
 
-    # ---- camera: background removal in its own thread (the newest frame only)
-    def _camera_loop(self):
-        seen = -1
-        while self.running:
-            with self.lock:
-                f, seq = self.cam_frame, self.cam_seq
-            if f is None or seq == seen or not self.cam_on:
-                time.sleep(0.005)
-                continue
-            seen = seq
-            img = self._to_image(f)
-            if img is None:
-                continue
-            if self.mirror:
-                img = img.mirrored(True, False)
-            if self.remove_bg:
-                try:
-                    if self.matter is None:
-                        self.matter = live.LiveMatter()
-                    arr, small = _qimage_rgb(img, live.LiveMatter.SIDE)
-                    a = self.matter.alpha(arr)
-                    alpha = QImage(a.tobytes(), a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8).copy()
-                    out = small.convertToFormat(QImage.Format_ARGB32)
-                    out.setAlphaChannel(alpha)
-                    img = out
-                except Exception as e:  # noqa: BLE001
-                    if not self.matter_error:
-                        self.matter_error = str(e)
-                        self.note.emit("Background removal: " + str(e))
-                    self.remove_bg = False
-            else:
-                if max(img.width(), img.height()) > 1280:
-                    img = img.scaled(1280, 1280, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            with self.lock:
-                self.cam_image = img
-
-    # ---- the picture
-    def cam_rect(self, W, H, img=None):
-        """where the camera goes on a W x H picture"""
-        if img is None:
-            with self.lock:
-                img = self.cam_image
-        ar = (img.width() / max(1, img.height())) if img is not None else 16 / 9
-        if self.shape == 1:
-            ar = 1.0
-        h = H * self.cam_size
-        w = h * ar
-        if w > W * 0.95:
-            w = W * 0.95
-            h = w / ar
-        cx, cy = self.cam_pos
-        x = min(max(0.0, cx * W - w / 2), W - w)
-        y = min(max(0.0, cy * H - h / 2), H - h)
-        return QRectF(x, y, w, h)
-
     def compose(self):
         W, H = self.size
         canvas = QImage(W, H, QImage.Format_RGB32)
         with self.lock:
             sf = self.screen_frame
-            cam = self.cam_image
         p = QPainter(canvas)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.setRenderHint(QPainter.Antialiasing)
@@ -279,34 +362,8 @@ class Studio(QObject):
                 f.setPixelSize(max(14, H // 30))
                 p.setFont(f)
                 p.drawText(QRectF(0, 0, W, H), Qt.AlignCenter, "Waiting for the screen …")
-        if self.cam_on and cam is not None:
-            r = self.cam_rect(W, H, cam)
-            src = QRectF(0, 0, cam.width(), cam.height())
-            if self.shape == 1:                             # circle: the middle square of the camera
-                s = min(cam.width(), cam.height())
-                src = QRectF((cam.width() - s) / 2, (cam.height() - s) / 2, s, s)
-            if self.shape == 0:
-                p.drawImage(r, cam, src)
-            else:
-                path = QPainterPath()
-                if self.shape == 1:
-                    path.addEllipse(r)
-                elif self.shape == 2:
-                    path.addRoundedRect(r, r.height() * 0.08, r.height() * 0.08)
-                else:
-                    path.addRect(r)
-                p.save()
-                p.setClipPath(path)
-                if self.remove_bg:                          # a soft brand gradient behind you
-                    g = QLinearGradient(r.topLeft(), r.bottomRight())
-                    g.setColorAt(0, QColor(_PINK))
-                    g.setColorAt(1, QColor(_SUN))
-                    p.fillRect(r, g)
-                p.drawImage(r, cam, src)
-                p.restore()
-                p.setPen(QPen(QColor(255, 255, 255, 220), max(2.0, H / 270)))
-                p.setBrush(Qt.NoBrush)
-                p.drawPath(path)
+        for c in self.cams:
+            c.draw(p, W, H)
         p.end()
         return canvas
 
@@ -337,8 +394,8 @@ class Studio(QObject):
         self.capturing = False
         self.screen_cap.setActive(False)
         self.window_cap.setActive(False)
-        if self.camera:
-            self.camera.stop()
+        for c in self.cams:
+            c.stop()
 
 
 # ------------------------------------------------------------------------------------------------ sound --
@@ -351,10 +408,13 @@ class Sound(QObject):
         self.dev = dev
         fmt = QAudioFormat()
         fmt.setSampleRate(48000)
-        fmt.setChannelCount(2)
+        fmt.setChannelCount(max(2, min(32, dev.maximumChannelCount())))   # a mixer: all its inputs
         fmt.setSampleFormat(QAudioFormat.Int16)
         if not dev.isFormatSupported(fmt):
-            fmt = dev.preferredFormat()
+            fmt.setChannelCount(2)
+            if not dev.isFormatSupported(fmt):
+                fmt = dev.preferredFormat()
+        self.pick = None                    # mixer inputs to use (None = all)
         self.fmt = fmt
         self.ff_fmt = {QAudioFormat.Int16: "s16le", QAudioFormat.Int32: "s32le", QAudioFormat.Float: "f32le",
                        QAudioFormat.UInt8: "u8"}.get(fmt.sampleFormat(), "s16le")
@@ -365,7 +425,7 @@ class Sound(QObject):
             self.io.readyRead.connect(self._read)
 
     def new_feed(self):
-        self.feed = live.AudioFeed(self.fmt.sampleRate(), self.fmt.channelCount(), self.ff_fmt)
+        self.feed = live.AudioFeed(self.fmt.sampleRate(), self.fmt.channelCount(), self.ff_fmt, self.pick)
         return self.feed
 
     def _read(self):
@@ -394,6 +454,7 @@ class Sound(QObject):
 class Canvas(QWidget):
     """shows the composed picture; in the studio you can drag your camera picture anywhere"""
     moved = Signal()
+    picked = Signal(int)
 
     def __init__(self, studio=None, parent=None):
         super().__init__(parent)
@@ -421,31 +482,44 @@ class Canvas(QWidget):
         if self.img is not None:
             p.setRenderHint(QPainter.SmoothPixmapTransform)
             p.drawImage(self._area(), self.img)
-        if self.studio is not None and self.studio.cam_on:
+        if self.studio is not None:
             a = self._area()
-            r = self.studio.cam_rect(a.width(), a.height())
-            r.translate(a.topLeft())
-            p.setPen(QPen(QColor(255, 255, 255, 90), 1, Qt.DashLine))
-            p.setBrush(Qt.NoBrush)
-            p.drawRect(r)
+            for k, c in enumerate(self.studio.cams):
+                if not c.on:
+                    continue
+                r = c.rect(a.width(), a.height())
+                r.translate(a.topLeft())
+                sel = k == self.studio.selected
+                p.setPen(QPen(QColor(255, 255, 255, 200 if sel else 70), 2 if sel else 1, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(r)
+                p.drawText(r.adjusted(6, 4, 0, 0), Qt.AlignLeft | Qt.AlignTop, str(k + 1))
         p.end()
 
     def mousePressEvent(self, e):
         if self.studio is None:
             return
         a = self._area()
-        r = self.studio.cam_rect(a.width(), a.height())
-        r.translate(a.topLeft())
-        if r.contains(e.position()):
-            self.drag = e.position() - r.center()
-            self.setCursor(Qt.ClosedHandCursor)
+        for k in reversed(range(len(self.studio.cams))):          # the top one first
+            c = self.studio.cams[k]
+            if not c.on:
+                continue
+            r = c.rect(a.width(), a.height())
+            r.translate(a.topLeft())
+            if r.contains(e.position()):
+                self.drag = (k, e.position() - r.center())
+                self.studio.selected = k
+                self.picked.emit(k)
+                self.setCursor(Qt.ClosedHandCursor)
+                return
 
     def mouseMoveEvent(self, e):
         if self.drag is None:
             return
+        k, off = self.drag
         a = self._area()
-        c = e.position() - self.drag - a.topLeft()
-        self.studio.cam_pos = (min(1.0, max(0.0, c.x() / a.width())), min(1.0, max(0.0, c.y() / a.height())))
+        c = e.position() - off - a.topLeft()
+        self.studio.cams[k].pos = (min(1.0, max(0.0, c.x() / a.width())), min(1.0, max(0.0, c.y() / a.height())))
         self.update()
 
     def mouseReleaseEvent(self, _e):
@@ -580,6 +654,9 @@ class LiveWindow(QDialog):
         self.studio = Studio(self)
         self.studio.note.connect(self._note)
         self.sounds = []
+        self.mic_devs = []
+        self.cam_devs = []
+        self.sound_dirty = False
         self.viewer = None
         self.on_air = None                   # "live" | "record" | None
         self.started = 0.0
@@ -616,13 +693,15 @@ class LiveWindow(QDialog):
         self.bg_btn = QPushButton("Background colour …")
         self.bg_btn.clicked.connect(self._bg_colour)
         f.addRow(self.bg_btn)
-        f = section("Camera")
+        f = section("Cameras (up to 6)")
+        self.which = QComboBox()
+        self.which.setToolTip("The camera you are setting up. Click a camera on the picture to pick it too.")
+        self.which.currentIndexChanged.connect(self._which_changed)
+        f.addRow("Set up", self.which)
         self.cam = QComboBox()
-        self.cam_devs = [QCameraDevice()] + list(QMediaDevices.videoInputs())
-        self.cam.addItems(["No camera"] + [d.description() for d in self.cam_devs[1:]])
         self.cam.currentIndexChanged.connect(self._cam_changed)
-        f.addRow(self.cam)
-        self.rm_bg = QCheckBox("Remove my background (AI, offline)")
+        f.addRow("Device", self.cam)
+        self.rm_bg = QCheckBox("Remove the background (AI, offline)")
         self.rm_bg.setChecked(True)
         why = matting.available()
         if why:
@@ -650,36 +729,39 @@ class LiveWindow(QDialog):
         self.mirror.setChecked(True)
         self.mirror.toggled.connect(self._cam_look)
         f.addRow(self.mirror)
+        pr = QHBoxLayout()
+        for label, mode in (("Podcast: side by side", "row"), ("Podcast: grid", "grid")):
+            b = QPushButton(label)
+            b.setToolTip("Put all cameras that are on next to each other (pick 'Only my cameras' above for a "
+                         "podcast without a screen)")
+            b.clicked.connect(lambda _c=False, m=mode: self._arrange(m))
+            pr.addWidget(b)
+        f.addRow(pr)
         f = section("Sound")
-        ins = list(QMediaDevices.audioInputs())
-        self.mic_devs = ins
         self.mic = QComboBox()
-        self.mic.addItems(["No microphone"] + [d.description() for d in ins])
-        dflt = QMediaDevices.defaultAudioInput()
-        for k, d in enumerate(ins):
-            if d.id() == dflt.id():
-                self.mic.setCurrentIndex(k + 1)
-        f.addRow("Microphone", self.mic)
+        f.addRow("Microphone / mixer", self.mic)
+        self.mic_ch = QComboBox()
+        self.mic_ch.setToolTip("A mixer or audio interface with many inputs: choose which inputs to use")
+        f.addRow("Inputs", self.mic_ch)
         self.mic_level = QProgressBar()
         self.mic_level.setRange(0, 100)
         self.mic_level.setTextVisible(False)
         self.mic_level.setFixedHeight(6)
         f.addRow("", self.mic_level)
         self.sys = QComboBox()
-        self.sys.addItems(["None"] + [d.description() for d in ins])
-        self.sys.setToolTip("The sound of the computer (game, video, call). Linux: choose 'Monitor of …'. "
-                            "Windows: 'Stereo Mix' (switch it on in the sound settings). Mac: a loopback "
-                            "device such as BlackHole.")
-        for k, d in enumerate(ins):
-            if "monitor" in d.description().lower() or "stereo mix" in d.description().lower():
-                self.sys.setCurrentIndex(k + 1)
-                break
+        self.sys.setToolTip("The sound of the computer (game, video, call) or a second mixer. Linux: choose "
+                            "'Monitor of …'. Windows: 'Stereo Mix' (switch it on in the sound settings). Mac: a "
+                            "loopback device such as BlackHole.")
         f.addRow("Computer sound", self.sys)
+        self.sys_ch = QComboBox()
+        self.sys_ch.setToolTip(self.mic_ch.toolTip())
+        f.addRow("Inputs", self.sys_ch)
         self.sys_level = QProgressBar()
         self.sys_level.setRange(0, 100)
         self.sys_level.setTextVisible(False)
         self.sys_level.setFixedHeight(6)
         f.addRow("", self.sys_level)
+        self.ch_rows = ((self.mic_ch, f), (self.sys_ch, f))
         self.mic.currentIndexChanged.connect(self._sound_changed)
         self.sys.currentIndexChanged.connect(self._sound_changed)
         f = section("Video")
@@ -740,12 +822,12 @@ class LiveWindow(QDialog):
         self.timer = QTimer(self, interval=500, timeout=self._watch)
         self._fill_sources()
         self._size_changed()
-        self._cam_look()
-        if len(self.cam_devs) > 1:
-            dc = QMediaDevices.defaultVideoInput()
-            idx = next((k for k, d in enumerate(self.cam_devs) if k and d.id() == dc.id()), 1)
-            self.cam.setCurrentIndex(idx)
-        self._sound_changed()
+        self.mdev = QMediaDevices(self)                  # a camera / microphone plugged in or out: lists follow
+        self.mdev.videoInputsChanged.connect(self._fill_cameras)
+        self.mdev.audioInputsChanged.connect(self._fill_sound)
+        self._fill_cameras(first=True)
+        self._fill_sound(first=True)
+        self.canvas.picked.connect(self.which.setCurrentIndex)
         self._update_targets()
         self.studio.capturing = True
         threading.Thread(target=self._find_encoders, daemon=True).start()
@@ -769,39 +851,108 @@ class LiveWindow(QDialog):
         data = self.src.currentData() or ("none", 0)
         self.studio.set_source(tuple(data))
         self.bg_btn.setVisible(data[0] == "none")
-        if data[0] == "none" and self.size_sl.value() < 60:
-            self.size_sl.setValue(85)
-            self.studio.cam_pos = (0.5, 0.55)
+        c = self.studio.cams[0]
+        if data[0] == "none" and c.size < 0.6 and sum(1 for x in self.studio.cams if x.on) <= 1:
+            c.size, c.pos = 0.85, (0.5, 0.55)
+            self._which_changed(self.studio.selected)
 
     def _bg_colour(self):
         c = QColorDialog.getColor(self.studio.bg_colour, self, "Background colour")
         if c.isValid():
             self.studio.bg_colour = c
 
+    # ---- cameras
+    def _cam_label(self, k):
+        c = self.studio.cams[k]
+        name = next((d.description() for d in self.cam_devs if bytes(d.id()) == c.dev_id), "") if c.on else ""
+        return f"Camera {k + 1}" + (f" - {name}" if name else " (off)")
+
+    def _fill_cameras(self, first=False):
+        self.cam_devs = list(QMediaDevices.videoInputs())
+        ids = {bytes(d.id()) for d in self.cam_devs}
+        for k, c in enumerate(self.studio.cams):           # a camera that was unplugged goes off
+            if c.on and c.dev_id and c.dev_id not in ids and not isinstance(c.frame, QImage):
+                c.set_device(None)
+                self._note(f"Camera {k + 1} was unplugged.")
+        if first and self.cam_devs and not self.studio.cams[0].on:
+            dc = QMediaDevices.defaultVideoInput()
+            self.studio.cams[0].set_device(dc if not dc.isNull() else self.cam_devs[0])
+        k = max(0, self.which.currentIndex())
+        self.which.blockSignals(True)
+        self.which.clear()
+        for i in range(MAX_CAMS):
+            self.which.addItem(self._cam_label(i))
+        self.which.setCurrentIndex(k)
+        self.which.blockSignals(False)
+        self._which_changed(k)
+
+    def _which_changed(self, k):
+        if k < 0:
+            return
+        self.studio.selected = k
+        c = self.studio.cams[k]
+        widgets = (self.cam, self.rm_bg, self.shape, self.size_sl, self.mirror)
+        for w in widgets:
+            w.blockSignals(True)
+        self.cam.clear()
+        self.cam.addItem("Off", b"")
+        used = {x.dev_id for i, x in enumerate(self.studio.cams) if i != k and x.on}
+        for d in self.cam_devs:
+            did = bytes(d.id())
+            self.cam.addItem(d.description() + ("  (used by another camera)" if did in used else ""), did)
+        self.cam.setCurrentIndex(max(0, self.cam.findData(c.dev_id)) if c.on else 0)
+        self.rm_bg.setChecked(c.remove_bg and self.rm_bg.isEnabled())
+        self.shape.setCurrentIndex(c.shape)
+        self.size_sl.setValue(int(c.size * 100))
+        self.mirror.setChecked(c.mirror)
+        for w in widgets:
+            w.blockSignals(False)
+        self.canvas.update()
+
     def _cam_changed(self, idx):
-        self.studio.set_camera(self.cam_devs[idx] if idx > 0 else None)
+        k = self.studio.selected
+        did = self.cam.itemData(idx) or b""
+        dev = next((d for d in self.cam_devs if bytes(d.id()) == did), None)
+        if dev is not None and any(x.on and x.dev_id == did for i, x in enumerate(self.studio.cams) if i != k):
+            self._note("That camera is already used - one device can be one camera only.")
+            self._which_changed(k)
+            return
+        self.studio.cams[k].set_device(dev)
+        self.which.setItemText(k, self._cam_label(k))
+        on = sum(1 for c in self.studio.cams if c.on)
+        if on >= 3 and self.rm_bg.isChecked():
+            self._note(f"{on} cameras with background removal need a strong computer. If the picture stutters, "
+                       "switch the removal off for some cameras.")
 
     def _cam_look(self, *_):
-        s = self.studio
-        s.remove_bg = self.rm_bg.isChecked()
-        s.shape = self.shape.currentIndex()
-        s.cam_size = self.size_sl.value() / 100
-        s.mirror = self.mirror.isChecked()
-        if s.matter:
-            s.matter.reset()
+        c = self.studio.cams[self.studio.selected]
+        c.remove_bg = self.rm_bg.isChecked()
+        c.shape = self.shape.currentIndex()
+        c.size = self.size_sl.value() / 100
+        c.mirror = self.mirror.isChecked()
+        if c.matter:
+            c.matter.reset()
         self.canvas.update()
 
     def _corner(self, cx, cy):
         s = self.studio
+        c = s.cams[s.selected]
         W, H = s.size
-        r = s.cam_rect(W, H)
+        r = c.rect(W, H)
         m = H * 0.03
         x = (m + r.width() / 2) / W if cx == 0 else (W - m - r.width() / 2) / W
         y = (m + r.height() / 2) / H if cy == 0 else (H - m - r.height() / 2) / H
-        if s.shape == 0:                     # cut-out: stand on the bottom edge
+        if c.shape == 0:                     # cut-out: stand on the bottom edge
             y = (r.height() / 2) / H if cy == 0 else (H - r.height() / 2) / H
-        s.cam_pos = (x, y)
+        c.pos = (x, y)
         self.canvas.update()
+
+    def _arrange(self, mode):
+        if not any(c.on for c in self.studio.cams):
+            self._note("Switch on at least one camera first.")
+            return
+        self.studio.arrange(mode)
+        self._which_changed(self.studio.selected)
 
     def _size_changed(self, *_):
         if self.on_air:
@@ -809,24 +960,75 @@ class LiveWindow(QDialog):
         self.studio.size = live.SIZES[self.size_cb.currentText()]
         self.canvas.update()
 
+    # ---- sound
+    def _fill_sound(self, first=False):
+        if self.on_air:
+            self._note("A sound device was plugged in or out. The lists update after this recording / stream.")
+            self.sound_dirty = True
+            return
+        self.sound_dirty = False
+        self.mic_devs = list(QMediaDevices.audioInputs())
+        keep = [cb.currentData() for cb in (self.mic, self.sys)]
+        for cb, none in ((self.mic, "No microphone"), (self.sys, "None")):
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem(none, b"")
+            for d in self.mic_devs:
+                cb.addItem(d.description(), bytes(d.id()))
+        if first:
+            dflt = bytes(QMediaDevices.defaultAudioInput().id())
+            self.mic.setCurrentIndex(max(0, self.mic.findData(dflt)))
+            for k, d in enumerate(self.mic_devs):
+                low = d.description().lower()
+                if "monitor" in low or "stereo mix" in low:
+                    self.sys.setCurrentIndex(k + 1)
+                    break
+        else:
+            for cb, did in zip((self.mic, self.sys), keep):
+                k = cb.findData(did) if did else 0
+                if did and k < 0:
+                    self._note("A sound device was unplugged.")
+                cb.setCurrentIndex(max(0, k))
+        for cb in (self.mic, self.sys):
+            cb.blockSignals(False)
+        self._sound_changed()
+
     def _sound_changed(self, *_):
         if self.on_air:
             return
         for s in self.sounds:
             s.stop()
         self.sounds = []
-        for cb, bar in ((self.mic, self.mic_level), (self.sys, self.sys_level)):
+        for cb, ch, bar in ((self.mic, self.mic_ch, self.mic_level), (self.sys, self.sys_ch, self.sys_level)):
             bar.setValue(0)
-            k = cb.currentIndex()
-            if k <= 0:
+            ch.blockSignals(True)
+            ch.clear()
+            ch.blockSignals(False)
+            self._show_row(ch, False)
+            did = cb.currentData()
+            dev = next((d for d in self.mic_devs if bytes(d.id()) == did), None) if did else None
+            if dev is None:
                 continue
             try:
-                s = Sound(self.mic_devs[k - 1], self)
+                s = Sound(dev, self)
             except Exception as e:  # noqa: BLE001
                 self._note(f"Sound: {e}")
                 continue
             s.level.connect(lambda v, b=bar: b.setValue(int(v * 100)))
+            n = s.fmt.channelCount()
+            if n > 2:                                    # a mixer / interface with many inputs
+                for label, pick in live.channel_choices(n):
+                    ch.addItem(label, pick)
+                ch.currentIndexChanged.connect(lambda _i, snd=s, c=ch: setattr(snd, "pick", c.currentData()))
+                self._show_row(ch, True)
             self.sounds.append(s)
+
+    def _show_row(self, w, on):
+        w.setVisible(on)
+        for _w, form in self.ch_rows:
+            lab = form.labelForField(w)
+            if lab is not None:
+                lab.setVisible(on)
 
     def _set_folder(self, d):
         self.rec_dir = d
@@ -907,7 +1109,8 @@ class LiveWindow(QDialog):
         self.studio.encoder = enc
         self.on_air = what
         self.started = time.monotonic()
-        for w in (self.size_cb, self.fps_cb, self.enc_cb, self.mic, self.sys, self.also_rec):
+        for w in (self.size_cb, self.fps_cb, self.enc_cb, self.mic, self.sys, self.also_rec, self.mic_ch,
+                  self.sys_ch):
             w.setEnabled(False)
         (self.live_btn if what == "live" else self.rec_btn).setText("■  Stop")
         (self.rec_btn if what == "live" else self.live_btn).setEnabled(False)
@@ -971,10 +1174,12 @@ class LiveWindow(QDialog):
         for s in self.sounds:
             s.feed = None
         for w in (self.size_cb, self.fps_cb, self.enc_cb, self.mic, self.sys, self.also_rec, self.live_btn,
-                  self.rec_btn):
+                  self.rec_btn, self.mic_ch, self.sys_ch):
             w.setEnabled(True)
         self.live_btn.setText("◉  Go live")
         self.rec_btn.setText("●  Record")
+        if getattr(self, "sound_dirty", False):
+            self._fill_sound()
         self._update_targets()
         if out and os.path.exists(out):
             self.last_recording = out
