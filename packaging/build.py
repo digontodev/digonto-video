@@ -215,6 +215,11 @@ def build_deb(apps, slugs, pkg, frozen, outdir):
                 d = os.path.join(root, "usr", "share", "icons", "hicolor", f"{size}x{size}", "apps")
                 os.makedirs(d, exist_ok=True)
                 shutil.copy2(src, os.path.join(d, f"{s}.png"))
+        svg = os.path.join(a["_src"], "assets", f"{s}.svg")
+        if os.path.isfile(svg):   # DigontoOS recolours this one to its theme (theme-build.sh); other systems keep Dusk
+            d = os.path.join(root, "usr", "share", "icons", "hicolor", "scalable", "apps")
+            os.makedirs(d, exist_ok=True)
+            shutil.copy2(svg, os.path.join(d, f"{s}.svg"))
     # extra commands and menu entries of a program (Digonto SSH: digonto-terminal, the terminal of the system)
     extra = main.get("deb_extra") or {}
     for name, args in (extra.get("bin") or {}).items():
