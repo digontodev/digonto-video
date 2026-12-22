@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Digonto Dusk -->
+    <color name="dg_night">#1D1548</color>
+    <color name="dg_plum">#4A1F6E</color>
+    <color name="dg_wine">#8A2150</color>
+    <color name="dg_ink">#1B1040</color>
+    <color name="dg_soft">#8A7FA6</color>
+    <color name="dg_paper">#F6F2FA</color>
+    <color name="dg_line">#D0C4E1</color>
+    <color name="dg_rose">#FF6F8E</color>
+    <color name="dg_amber">#FFB05A</color>
+    <color name="dg_accent">#C2395C</color>
+</resources>

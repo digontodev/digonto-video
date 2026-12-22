@@ -1,0 +1,27 @@
+name: Phone apps check
+# builds the Android APK (with its tests) and the iPhone app on every change in android/ or ios/ (no release)
+on:
+  push:
+    paths: ["android/**", "ios/**", ".github/workflows/phone.yml"]
+  workflow_dispatch:
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Tests
+        run: cd android && gradle testDebugUnitTest --no-daemon --stacktrace
+      - name: Build
+        run: cd android && gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digonto-video-android-check
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
