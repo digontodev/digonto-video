@@ -90,6 +90,7 @@ jobs:
           sh src/digonto-video/packaging/get-ai-model.sh
           python -c "import onnxruntime; print('AI engine', onnxruntime.__version__)"
           python -m pip install pyinstaller==6.22.3
+          if [ "$RUNNER_OS" = "macOS" ]; then python -m pip install "dmgbuild>=1.6,<2"; fi   # the Mac disk window with its background
       - name: Inno Setup (Windows installer maker)
         if: runner.os == 'Windows'
         shell: pwsh

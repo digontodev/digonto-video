@@ -289,6 +289,48 @@ def build_deb(apps, slugs, pkg, frozen, outdir):
 
 
 # ---------------------------------------------------------------- macOS .app + .dmg
+def drag_dmg(main, stage_dir, out):
+    """the Mac disk window: 600 x 400, the Digonto horizon background, the program on the left,
+    Applications on the right ("Drag into Applications to install"), READ ME in the corner.
+    False when dmgbuild or the background is missing (then a plain disk is made)."""
+    bg1, bg2 = (os.path.join(HERE, n) for n in ("dmg-background.png", "dmg-background@2x.png"))
+    try:
+        import dmgbuild  # noqa: F401
+    except ImportError:
+        return False
+    if not (os.path.isfile(bg1) and os.path.isfile(bg2)):
+        return False
+    work = os.path.dirname(stage_dir)
+    tif = os.path.join(work, "dmg-background.tiff")
+    run(["tiffutil", "-cathidpicheck", bg1, bg2, "-out", tif])
+    app = [n for n in os.listdir(stage_dir) if n.endswith(".app")][0]
+    settings = os.path.join(work, "dmg_settings.py")
+    with open(settings, "w") as f:
+        f.write(textwrap.dedent(f"""\
+            format = "UDZO"
+            files = [{os.path.join(stage_dir, app)!r}, {os.path.join(stage_dir, "READ ME FIRST.txt")!r}]
+            symlinks = {{"Applications": "/Applications"}}
+            background = {tif!r}
+            window_rect = ((200, 140), (600, 400))
+            default_view = "icon-view"
+            show_toolbar = False
+            show_status_bar = False
+            show_tab_view = False
+            show_pathbar = False
+            show_sidebar = False
+            show_icon_preview = False
+            icon_size = 112
+            text_size = 13
+            icon_locations = {{{app!r}: (160, 150), "Applications": (440, 150), "READ ME FIRST.txt": (530, 330)}}
+            """))
+    for attempt in range(5):                      # hdiutil (used by dmgbuild) is often busy on build machines
+        try:
+            run([sys.executable, "-m", "dmgbuild", "-s", settings, main["name"], out]); return True
+        except subprocess.CalledProcessError:
+            if attempt == 4: raise
+            time.sleep(10 * (attempt + 1))
+
+
 def build_dmg(apps, slugs, pkg, frozen, outdir):
     main = apps[pkg]
     plist_path = os.path.join(frozen, "Contents", "Info.plist")
@@ -334,6 +376,8 @@ def build_dmg(apps, slugs, pkg, frozen, outdir):
     out = os.path.join(outdir, f"{main['name'].replace(' ', '-')}-{main['version']}-macOS-{arch}.dmg")
     if os.path.exists(out):
         os.remove(out)
+    if drag_dmg(main, stage_dir, out):
+        return out
     for attempt in range(5):                      # hdiutil often fails with 'Resource busy' on build machines
         try:
             run(["hdiutil", "create", "-volname", main["name"], "-srcfolder", stage_dir, "-ov", "-format", "UDZO", out]); break
