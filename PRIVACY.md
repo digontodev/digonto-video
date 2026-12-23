@@ -13,7 +13,7 @@ Uses the camera and microphone only when you record. Your videos stay on your ph
 ## Details
 
 - **Your files and data** stay on your device. We have no server that receives them.
-- **Network:** the app does not use the internet.
+- **Network:** the app uses the internet only when you go live: then your stream goes straight to the streaming service you choose (for example your own server or a platform's RTMP address). Nothing is sent to us.
 - **Permissions** are only used for the feature you start (for example the camera to scan, the microphone to record, or access to your files to open them).
 - **Passwords** you save in the app are stored encrypted on your device and are never sent to us.
 - **Crash reports:** none are sent automatically. If the app crashes, it can show you the report so you can copy and send it yourself.
