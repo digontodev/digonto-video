@@ -53,6 +53,11 @@ def run_app(slug, args):
 
 def main():
     args = sys.argv[1:]
+    if args and args[0] in ("--setup", "--uninstall") and sys.platform == "win32":
+        # the Windows setup window (horizon, "Double-click to install") and Settings > Apps > Uninstall
+        sys.path.insert(0, BASE)
+        import setup_window
+        return (setup_window.run if args[0] == "--setup" else setup_window.uninstall)(BASE, default_app())
     if args and args[0] == "--app" and len(args) >= 2:
         return run_app(args[1], args[2:])
     if args and args[0].endswith(".py") and os.path.isfile(args[0]):

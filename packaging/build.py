@@ -148,6 +148,7 @@ def freeze(apps, slugs, pkg, work):
            "--name", name, "--distpath", os.path.join(work, "dist"), "--workpath", os.path.join(work, "pyi"),
            "--specpath", work, "--paths", work,
            "--add-data", f"{staged}{sep}apps", "--add-data", f"{os.path.join(work, 'default-app.txt')}{sep}.",
+           "--add-data", f"{os.path.join(HERE, 'setup_window.py')}{sep}.",
            "--hidden-import", "_digonto_deps"]
     needs_tk = any(apps[s].get("needs_tk") for s in slugs)
     if not needs_tk:
@@ -389,6 +390,45 @@ def build_dmg(apps, slugs, pkg, frozen, outdir):
 
 # ---------------------------------------------------------------- Windows .exe (Inno Setup)
 def build_exe(apps, slugs, pkg, frozen, outdir):
+    """Windows: one setup .exe that unpacks the program to a temporary folder and opens the Digonto setup window
+    (600 x 400, horizon background, like Digonto Suite) - double-clicking the icon there installs it"""
+    main = apps[pkg]
+    work = os.path.dirname(frozen)
+    ico = icon_file(main, "ico")
+    name = f"{main['name'].replace(' ', '-')}-{main['version']}-Windows-Setup.exe"
+    os.makedirs(outdir, exist_ok=True)
+    nsi = os.path.join(work, "setup.nsi")
+    with open(nsi, "w", encoding="utf-8") as f:
+        f.write(textwrap.dedent(f"""\
+            Unicode true
+            Name "{main['name']}"
+            OutFile "{os.path.join(outdir, name)}"
+            RequestExecutionLevel user
+            SilentInstall silent
+            SetCompressor /SOLID lzma
+            {'Icon "' + ico + '"' if ico else ''}
+            VIProductVersion "{'.'.join((main['version'].split('.') + ['0', '0', '0'])[:4])}"
+            VIAddVersionKey "ProductName" "{main['name']} Setup"
+            VIAddVersionKey "CompanyName" "{PUBLISHER}"
+            VIAddVersionKey "FileDescription" "{main['name']} Setup"
+            VIAddVersionKey "FileVersion" "{main['version']}"
+            VIAddVersionKey "LegalCopyright" "AGPL-3.0 - digonto.dev"
+            Section
+              InitPluginsDir
+              Banner::show /NOUNLOAD /set 76 "{main['name']}" "Getting the setup ready..."
+              SetOutPath "$PLUGINSDIR\\digonto"
+              File /r "{frozen}\\*.*"
+              Banner::destroy
+              ExecWait '"$PLUGINSDIR\\digonto\\{pkg}.exe" --setup'
+              SetOutPath "$TEMP"
+            SectionEnd
+            """))
+    makensis = shutil.which("makensis") or r"C:\Program Files (x86)\NSIS\makensis.exe"
+    run([makensis, "/V2", nsi])
+    return os.path.join(outdir, name)
+
+
+def build_exe_inno(apps, slugs, pkg, frozen, outdir):
     main = apps[pkg]
     exe = f"{pkg}.exe"
     iss = os.path.join(os.path.dirname(frozen), f"{pkg}.iss")

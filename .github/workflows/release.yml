@@ -91,10 +91,10 @@ jobs:
           python -c "import onnxruntime; print('AI engine', onnxruntime.__version__)"
           python -m pip install pyinstaller==6.22.3
           if [ "$RUNNER_OS" = "macOS" ]; then python -m pip install "dmgbuild>=1.6,<2"; fi   # the Mac disk window with its background
-      - name: Inno Setup (Windows installer maker)
+      - name: NSIS (makes the Windows setup .exe)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+        run: if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - name: Build
         shell: bash
         run: python src/digonto-video/packaging/build.py --root src --apps digonto-video --out dist
