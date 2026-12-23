@@ -141,9 +141,10 @@ jobs:
         run: |
           export DG_VERSION=$(python3 -c 'import json;print(json.load(open("digonto-app.json"))["version"])')
           cd android
-          gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
+          gradle testDebugUnitTest assembleRelease bundleRelease --no-daemon --stacktrace
           mkdir -p ../dist
           cp app/build/outputs/apk/release/*.apk "../dist/digonto-video-android.apk"
+          cp app/build/outputs/bundle/release/*.aab "../dist/digonto-video-android.aab"   # for Google Play
       - uses: actions/upload-artifact@v4
         with:
           name: digonto-video-android
