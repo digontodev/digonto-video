@@ -29,7 +29,7 @@ from videokit.timeline import Timeline, tc  # noqa: E402
 
 APP_NAME = "Digonto Video"
 SLUG = "digonto-video"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 PROJECT_EXT = ".dvid"
 MEDIA_FILTER = ("Media (" + " ".join("*" + e for e in model.VIDEO_EXT + model.IMAGE_EXT + model.AUDIO_EXT) + ")"
                 ";;Videos (" + " ".join("*" + e for e in model.VIDEO_EXT) + ")"
