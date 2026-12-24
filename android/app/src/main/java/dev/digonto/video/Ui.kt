@@ -15,17 +15,22 @@ import android.widget.TextView
 
 /** the Digonto look (Dusk colours, glass header, rose-amber main buttons), built in code */
 object Dg {
+    /** true when the phone is in dark mode: colours below follow it */
+    val dark get() = (android.content.res.Resources.getSystem().configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+    const val WINE_FIXED = 0xFF8A2150.toInt()
+    /** cards and bars: white in light mode, dark plum in dark mode */
+    val CARD get() = if (dark) 0xFF221A36.toInt() else 0xFFFFFFFF.toInt()
     const val NIGHT = 0xFF1D1548.toInt()
     const val PLUM = 0xFF4A1F6E.toInt()
-    const val WINE = 0xFF8A2150.toInt()
-    const val INK = 0xFF1B1040.toInt()
-    const val SOFT = 0xFF8A7FA6.toInt()
-    const val PAPER = 0xFFF6F2FA.toInt()
-    const val LINE = 0xFFD0C4E1.toInt()
+    val WINE get() = if (dark) 0xFFFF8FA8.toInt() else 0xFF8A2150.toInt()
+    val INK get() = if (dark) 0xFFF3EEFA.toInt() else 0xFF1B1040.toInt()
+    val SOFT get() = if (dark) 0xFFA99FC4.toInt() else 0xFF8A7FA6.toInt()
+    val PAPER get() = if (dark) 0xFF17112B.toInt() else 0xFFF6F2FA.toInt()
+    val LINE get() = if (dark) 0xFF3D3156.toInt() else 0xFFD0C4E1.toInt()
     const val ROSE = 0xFFFF6F8E.toInt()
     const val AMBER = 0xFFFFB05A.toInt()
     const val ACCENT = 0xFFC2395C.toInt()
-    const val DEEP = 0xFF2A1241.toInt()
+    val DEEP get() = if (dark) 0xFFFFFFFF.toInt() else 0xFF2A1241.toInt()
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -37,7 +42,7 @@ fun Activity.header(title: String, subtitle: String?, onBack: (() -> Unit)?): Li
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(14), dp(14), dp(10), dp(14))
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Dg.NIGHT, Dg.PLUM, Dg.WINE))
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Dg.NIGHT, Dg.PLUM, Dg.WINE_FIXED))
     }
     if (onBack != null) {
         bar.addView(TextView(this).apply {
@@ -95,7 +100,7 @@ fun Context.mainButton(label: String, onClick: () -> Unit): Button = Button(this
     isAllCaps = false
     textSize = 16f
     setTypeface(typeface, Typeface.BOLD)
-    setTextColor(Dg.DEEP)
+    setTextColor(Color.WHITE)
     stateListAnimator = null
     background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Dg.ROSE, Dg.AMBER)).apply { cornerRadius = dpf(14f) }
     setPadding(dp(18), dp(14), dp(18), dp(14))
@@ -110,7 +115,7 @@ fun Context.plainButton(label: String, onClick: () -> Unit): Button = Button(thi
     stateListAnimator = null
     background = GradientDrawable().apply {
         cornerRadius = dpf(14f)
-        setColor(Color.WHITE)
+        setColor(Dg.CARD)
         setStroke(dp(1), Dg.LINE)
     }
     setPadding(dp(16), dp(12), dp(16), dp(12))

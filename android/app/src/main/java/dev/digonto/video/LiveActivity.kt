@@ -125,7 +125,7 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
         recBtn = glassButton("● Record") { toggleRecord() }
         pauseBtn = glassButton("Pause") { togglePause() }.apply { visibility = View.GONE }
         liveBtn = TextView(this).apply {
-            text = "Go live"; textSize = 17f; gravity = Gravity.CENTER; setTextColor(Dg.DEEP)
+            text = "Go live"; textSize = 17f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(dp(26), dp(14), dp(26), dp(14))
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Dg.ROSE, Dg.AMBER)).apply { cornerRadius = dpf(26f) }
@@ -298,7 +298,7 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
         val w = if (upright) 720 else 1280; val h = if (upright) 1280 else 720
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
-        c.drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(Dg.NIGHT, Dg.PLUM, Dg.WINE), null, Shader.TileMode.CLAMP) })
+        c.drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(Dg.NIGHT, Dg.PLUM, Dg.WINE_FIXED), null, Shader.TileMode.CLAMP) })
         val icon = logo ?: BitmapFactory.decodeResource(resources, R.drawable.podcast_cover)
         if (icon != null) {
             val s = minOf(w, h) * 0.45f / maxOf(icon.width, icon.height)

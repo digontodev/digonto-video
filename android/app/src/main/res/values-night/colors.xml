@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Digonto Dusk, dark mode: white text on dark plum -->
+    <color name="dg_ink">#F3EEFA</color>
+    <color name="dg_soft">#A99FC4</color>
+    <color name="dg_paper">#17112B</color>
+    <color name="dg_line">#3D3156</color>
+</resources>

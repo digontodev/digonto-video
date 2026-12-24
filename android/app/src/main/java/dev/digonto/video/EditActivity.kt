@@ -244,7 +244,7 @@ class EditActivity : AppCompatActivity() {
             val box = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), dp(8), dp(12), dp(8))
-                background = GradientDrawable().apply { cornerRadius = dpf(12f); setColor(Color.WHITE); setStroke(dp(1), 0xFFE5DDEF.toInt()) }
+                background = GradientDrawable().apply { cornerRadius = dpf(12f); setColor(Dg.CARD); setStroke(dp(1), 0xFFE5DDEF.toInt()) }
                 layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(4), 0, dp(4)) }
             }
             val img = ImageView(parent.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Dg.NIGHT) }
