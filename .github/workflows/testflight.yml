@@ -4,10 +4,13 @@ on:
   workflow_dispatch:
 jobs:
   testflight:
-    runs-on: macos-15-intel     # Intel Macs wait less on GitHub than Apple-chip ones
+    runs-on: macos-26     # Xcode 26 (the App Store needs the iOS 26 SDK)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - name: Newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"; xcodebuild -version
       - name: XcodeGen (makes the Xcode project from ios/project.yml)
         run: brew install xcodegen && cd ios && xcodegen
       - name: Archive, sign and upload to TestFlight
@@ -28,7 +31,7 @@ jobs:
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KP" -authenticationKeyID "$APPSTORE_KEY_ID" -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID")
           xcodebuild -project "$NAME.xcodeproj" -scheme "$NAME" -destination generic/platform=iOS -configuration Release \
             -archivePath "$PWD/app.xcarchive" "${AUTH[@]}" -skipPackagePluginValidation -skipMacroValidation \
-            DEVELOPMENT_TEAM=FB6UMASLRF CODE_SIGN_STYLE=Automatic MARKETING_VERSION="$VER" CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM=FB6UMASLRF CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VER" CURRENT_PROJECT_VERSION="$BUILD" \
             INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO archive > xb.log 2>&1 \
             || { grep -E "error:|Error " xb.log | sort -u | head -60; tail -20 xb.log; exit 1; }
           cat > opts.plist <<PL
