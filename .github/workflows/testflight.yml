@@ -1,0 +1,49 @@
+name: TestFlight
+# builds the iPhone/iPad app, signs it (automatic signing with the App Store Connect API key) and uploads it to TestFlight
+on:
+  workflow_dispatch:
+jobs:
+  testflight:
+    runs-on: macos-15-intel     # Intel Macs wait less on GitHub than Apple-chip ones
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: XcodeGen (makes the Xcode project from ios/project.yml)
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Archive, sign and upload to TestFlight
+        env:
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_KEY_P8: ${{ secrets.APPSTORE_KEY_P8 }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          cd ios
+          NAME=$(grep -m1 '^name:' project.yml | awk '{print $2}')
+          VER=$(python3 -c "import json;print(json.load(open('../digonto-app.json'))['version'])")
+          echo "$NAME $VER ($BUILD)"
+          mkdir -p ~/.appstoreconnect/private_keys
+          KP=~/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8
+          printf '%s\n' "$APPSTORE_KEY_P8" > "$KP"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KP" -authenticationKeyID "$APPSTORE_KEY_ID" -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID")
+          xcodebuild -project "$NAME.xcodeproj" -scheme "$NAME" -destination generic/platform=iOS -configuration Release \
+            -archivePath "$PWD/app.xcarchive" "${AUTH[@]}" -skipPackagePluginValidation -skipMacroValidation \
+            DEVELOPMENT_TEAM=FB6UMASLRF CODE_SIGN_STYLE=Automatic MARKETING_VERSION="$VER" CURRENT_PROJECT_VERSION="$BUILD" \
+            INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO archive > xb.log 2>&1 \
+            || { grep -E "error:|Error " xb.log | sort -u | head -60; tail -20 xb.log; exit 1; }
+          cat > opts.plist <<PL
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>FB6UMASLRF</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PL
+          sed -i '' 's/^          //' opts.plist
+          xcodebuild -exportArchive -archivePath "$PWD/app.xcarchive" -exportOptionsPlist opts.plist -exportPath "$PWD/out" "${AUTH[@]}" > xe.log 2>&1 \
+            || { grep -E "error|Error" xe.log | sort -u | head -60; tail -30 xe.log; exit 1; }
+          grep -iE "Upload succeeded|uploaded|EXPORT SUCCEEDED" xe.log | tail -5
+          rm -f "$KP"
