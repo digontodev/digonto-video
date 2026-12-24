@@ -10,7 +10,7 @@ android {
     defaultConfig {
         applicationId = "dev.digonto.video"
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 36
         // the version of Digonto Video (digonto-app.json); the release workflow passes it in
         val ver = System.getenv("DG_VERSION") ?: "1.3.0"
         val v = ver.split(".").map { it.toIntOrNull() ?: 0 }
