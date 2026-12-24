@@ -35,12 +35,14 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: "For going live, podcasts and recording."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "For the sound of your live stream, podcast or recording."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "To save your videos in Photos."
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
     info:
       path: DigontoVideo/Info.plist
       properties:
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
