@@ -9,6 +9,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
+        android:name=".DgApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Digonto Video"
