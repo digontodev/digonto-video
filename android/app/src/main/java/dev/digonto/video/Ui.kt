@@ -50,7 +50,7 @@ fun Activity.header(title: String, subtitle: String?, onBack: (() -> Unit)?): Li
             textSize = 30f
             setTextColor(Color.WHITE)
             setPadding(dp(4), 0, dp(14), dp(4))
-            contentDescription = "Back"
+            contentDescription = tr("Back")
             setOnClickListener { onBack() }
         })
     } else {

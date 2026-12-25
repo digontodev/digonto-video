@@ -19,7 +19,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Dg.PAPER) }
-        root.addView(header("Digonto Video", "Edit, go live, podcast", null))
+        root.addView(header(tr("Digonto Video"), "Edit, go live, podcast", null))
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(24)) }
         col.addView(card("Edit a video", "Put clips together, trim them, add music and a title, export MP4") {
             startActivity(Intent(this, EditActivity::class.java))
@@ -31,14 +31,14 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, LiveActivity::class.java).putExtra("mode", "podcast"))
         })
         col.addView(TextView(this).apply {
-            text = "Videos are saved in Movies › Digonto Video, sound-only podcasts in Podcasts › Digonto Video.\n" +
+            text = tr("Videos are saved in Movies › Digonto Video, sound-only podcasts in Podcasts › Digonto Video.\n") +
                    "A Bluetooth or USB microphone is used by itself when it is connected.\n" +
                    "Version ${packageManager.getPackageInfo(packageName, 0).versionName} · digonto.dev"
             textSize = 12f; gravity = Gravity.CENTER; setTextColor(Dg.SOFT); setPadding(0, dp(24), 0, 0)
         })
         root.addView(ScrollView(this).apply { addView(col) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
         setContentView(root)
-        if (savedInstanceState == null) Splash.show(this, "Digonto Video")
+        if (savedInstanceState == null) Splash.show(this, tr("Digonto Video"))
         handle(intent)
     }
 

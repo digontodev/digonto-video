@@ -77,7 +77,7 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
 
     private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         if (r.values.all { it }) setUp() else {
-            Toast.makeText(this, "Digonto Video needs the camera and microphone for this.", Toast.LENGTH_LONG).show(); finish()
+            Toast.makeText(this, tr("Digonto Video needs the camera and microphone for this."), Toast.LENGTH_LONG).show(); finish()
         }
     }
     private val pickLogo = registerForActivityResult(ActivityResultContracts.GetContent()) { u -> if (u != null) setLogo(u) }
@@ -111,21 +111,21 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
         // tools row
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(8), 0) }
         fun add(v: View) { tools.addView(v); tools.addView(View(this).lp(dp(6), 1)) }
-        add(glassButton("Camera ⟲") { switchCamera() })
-        micBtn = glassButton("Mic: on") { toggleMic() }; add(micBtn)
-        lightBtn = glassButton("Light: off") { toggleLight() }; add(lightBtn)
-        add(glassButton("Logo") { logoMenu() })
+        add(glassButton(tr("Camera ⟲")) { switchCamera() })
+        micBtn = glassButton(tr("Mic: on")) { toggleMic() }; add(micBtn)
+        lightBtn = glassButton(tr("Light: off")) { toggleLight() }; add(lightBtn)
+        add(glassButton(tr("Logo")) { logoMenu() })
         shapeBtn = glassButton("") { toggleShape() }; add(shapeBtn)
-        soundBtn = glassButton("Sound only: off") { toggleSoundOnly() }
+        soundBtn = glassButton(tr("Sound only: off")) { toggleSoundOnly() }
         if (podcast) add(soundBtn)
         val scroller = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tools) }
 
         // bottom: record, live, pause
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(22)) }
-        recBtn = glassButton("● Record") { toggleRecord() }
-        pauseBtn = glassButton("Pause") { togglePause() }.apply { visibility = View.GONE }
+        recBtn = glassButton(tr("● Record")) { toggleRecord() }
+        pauseBtn = glassButton(tr("Pause")) { togglePause() }.apply { visibility = View.GONE }
         liveBtn = TextView(this).apply {
-            text = "Go live"; textSize = 17f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+            text = tr("Go live"); textSize = 17f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(dp(26), dp(14), dp(26), dp(14))
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Dg.ROSE, Dg.AMBER)).apply { cornerRadius = dpf(26f) }
@@ -165,7 +165,7 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
             stream.prepareVideo(1280, 720, 3_000_000, rotation = if (upright) 90 else 0) &&
                 stream.prepareAudio(44100, true, 128_000, echoCanceler = podcast, noiseSuppressor = podcast)
         } catch (e: Exception) { false }
-        if (!prepared) { Toast.makeText(this, "The camera or microphone could not start.", Toast.LENGTH_LONG).show() }
+        if (!prepared) { Toast.makeText(this, tr("The camera or microphone could not start."), Toast.LENGTH_LONG).show() }
         applyLogo()
     }
 
@@ -184,8 +184,8 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(6), dp(22), 0) }
         val names = Platforms.all.map { it.name }
         val spin = Spinner(this).apply { adapter = ArrayAdapter(this@LiveActivity, android.R.layout.simple_spinner_dropdown_item, names) }
-        val server = EditText(this).apply { hint = "Server (rtmp:// or rtmps://)"; isSingleLine = true; textSize = 14f }
-        val key = EditText(this).apply { hint = "Stream key"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val server = EditText(this).apply { hint = tr("Server (rtmp:// or rtmps://)"); isSingleLine = true; textSize = 14f }
+        val key = EditText(this).apply { hint = tr("Stream key"); isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         val help = TextView(this).apply { textSize = 12f; setTextColor(Dg.SOFT); setPadding(0, dp(8), 0, 0) }
         box.addView(spin); box.addView(server); box.addView(key); box.addView(help)
         fun fill(p: Platform) { server.setText(Platforms.server(this, p)); key.setText(Platforms.key(this, p)); help.text = p.help }
@@ -196,17 +196,17 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
             override fun onItemSelected(a: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { fill(Platforms.all[pos]) }
             override fun onNothingSelected(a: android.widget.AdapterView<*>?) {}
         }
-        AlertDialog.Builder(this).setTitle("Where to go live").setView(box)
+        AlertDialog.Builder(this).setTitle(tr("Where to go live")).setView(box)
             .setPositiveButton(if (then != null) "Go live" else "Save") { _, _ ->
                 Platforms.save(this, Platforms.all[spin.selectedItemPosition], server.text.toString(), key.text.toString())
                 refreshButtons(); then?.invoke()
             }
-            .setNeutralButton("Open page") { _, _ ->
+            .setNeutralButton(tr("Open page")) { _, _ ->
                 val p = Platforms.all[spin.selectedItemPosition]
                 Platforms.save(this, p, server.text.toString(), key.text.toString())
                 if (p.page.isNotEmpty()) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.page)))
             }
-            .setNegativeButton("Cancel", null).show()
+            .setNegativeButton(tr("Cancel"), null).show()
     }
 
     private fun toggleLive() {
@@ -273,13 +273,13 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
     private fun toggleLight() {
         val cam = stream.videoSource as? Camera2Source ?: return
         try { if (light) cam.disableLantern() else cam.enableLantern(); light = !light } catch (e: Exception) {
-            Toast.makeText(this, "This camera has no light.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, tr("This camera has no light."), Toast.LENGTH_SHORT).show()
         }
         refreshButtons()
     }
 
     private fun toggleShape() {
-        if (stream.isStreaming || stream.isRecording) { Toast.makeText(this, "Stop first, then change the picture shape.", Toast.LENGTH_SHORT).show(); return }
+        if (stream.isStreaming || stream.isRecording) { Toast.makeText(this, tr("Stop first, then change the picture shape."), Toast.LENGTH_SHORT).show(); return }
         upright = !upright
         getSharedPreferences("digonto-video-live", 0).edit().putBoolean(if (podcast) "podcast-upright" else "upright", upright).apply()
         stream.release()
@@ -288,7 +288,7 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
 
     /** podcast without camera: the microphone with a cover picture (your logo or the Digonto one) */
     private fun toggleSoundOnly() {
-        if (stream.isRecording) { Toast.makeText(this, "Stop the recording first.", Toast.LENGTH_SHORT).show(); return }
+        if (stream.isRecording) { Toast.makeText(this, tr("Stop the recording first."), Toast.LENGTH_SHORT).show(); return }
         soundOnly = !soundOnly
         stream.changeVideoSource(if (soundOnly) BitmapSource(cover()) else Camera2Source(this))
         refreshButtons()
@@ -313,14 +313,14 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
 
     private fun logoMenu() {
         val items = if (logo == null) arrayOf("Choose a picture (PNG with see-through background is best)") else arrayOf("Choose another picture", "Remove the logo")
-        AlertDialog.Builder(this).setTitle("Logo in the corner").setItems(items) { _, i ->
+        AlertDialog.Builder(this).setTitle(tr("Logo in the corner")).setItems(items) { _, i ->
             if (i == 0) pickLogo.launch("image/*") else { logo = null; getSharedPreferences("digonto-video-live", 0).edit().remove("logo").apply(); applyLogo() }
         }.show()
     }
 
     private fun setLogo(u: Uri) {
         val b = try { contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
-        if (b == null) { Toast.makeText(this, "That picture can't be read.", Toast.LENGTH_SHORT).show(); return }
+        if (b == null) { Toast.makeText(this, tr("That picture can't be read."), Toast.LENGTH_SHORT).show(); return }
         logo = b
         try { File(filesDir, "logo.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } catch (e: Exception) { }
         getSharedPreferences("digonto-video-live", 0).edit().putBoolean("logo", true).apply()
@@ -374,17 +374,17 @@ class LiveActivity : AppCompatActivity(), ConnectChecker {
 
     // ---------------------------------------------------------------- live connection (called from the network thread)
     override fun onConnectionStarted(url: String) {}
-    override fun onConnectionSuccess() { runOnUiThread { liveSince = System.currentTimeMillis(); refreshButtons(); Toast.makeText(this, "You are live", Toast.LENGTH_SHORT).show() } }
+    override fun onConnectionSuccess() { runOnUiThread { liveSince = System.currentTimeMillis(); refreshButtons(); Toast.makeText(this, tr("You are live"), Toast.LENGTH_SHORT).show() } }
     override fun onConnectionFailed(reason: String) {
         runOnUiThread {
-            if (stream.getStreamClient().reTry(4000, reason, null)) { status.text = "Connection lost - trying again …"; return@runOnUiThread }
+            if (stream.getStreamClient().reTry(4000, reason, null)) { status.text = tr("Connection lost - trying again …"); return@runOnUiThread }
             stream.stopStream(); liveSince = 0; refreshButtons()
-            AlertDialog.Builder(this).setTitle("Could not go live").setMessage("$reason\n\nCheck the server address and stream key.")
-                .setPositiveButton("Check settings") { _, _ -> chooseWhere() }.setNegativeButton("OK", null).show()
+            AlertDialog.Builder(this).setTitle(tr("Could not go live")).setMessage("$reason\n\nCheck the server address and stream key.")
+                .setPositiveButton(tr("Check settings")) { _, _ -> chooseWhere() }.setNegativeButton(tr("OK"), null).show()
         }
     }
     override fun onDisconnect() { runOnUiThread { liveSince = 0; refreshButtons() } }
-    override fun onAuthError() { runOnUiThread { stream.stopStream(); refreshButtons(); Toast.makeText(this, "The stream key was not accepted.", Toast.LENGTH_LONG).show() } }
+    override fun onAuthError() { runOnUiThread { stream.stopStream(); refreshButtons(); Toast.makeText(this, tr("The stream key was not accepted."), Toast.LENGTH_LONG).show() } }
     override fun onAuthSuccess() {}
     override fun onNewBitrate(bitrate: Long) { kbps = bitrate / 1000 }
 }
