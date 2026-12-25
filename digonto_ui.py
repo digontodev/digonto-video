@@ -1,4 +1,10 @@
 """Shared look of the Digonto programs (same green header, About button and Fusion style as Digonto PDF)."""
+try:
+    from digonto_i18n import tr as _t
+except ImportError:  # pragma: no cover
+    def _t(s):
+        return s
+
 import json
 import os
 import sys
@@ -64,7 +70,7 @@ def about_dialog(parent, title, text, icon=None):
     if note and note.split(".")[0] not in re.sub(r"<[^>]+>", "", text):
         text += ("<p>" + note + "</p>") if "<p>" in text else ("<br><br>" + note)
     dlg = QDialog(parent)
-    dlg.setWindowTitle("About " + name)
+    dlg.setWindowTitle(_t("About ") + name)
     dlg.setStyleSheet("QDialog { background:#F6F2FA; } QLabel { color:#1B1040; }")
     lay = QVBoxLayout(dlg)
     lay.setContentsMargins(0, 0, 0, 0)
@@ -107,7 +113,7 @@ def about_dialog(parent, title, text, icon=None):
     row = QHBoxLayout()
     row.setContentsMargins(22, 6, 22, 16)
     row.addStretch()
-    ok = QPushButton("OK")
+    ok = QPushButton(_t("OK"))
     ok.setCursor(Qt.PointingHandCursor)
     ok.setDefault(True)
     ok.setStyleSheet("QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #FF6F8E,stop:1 #FFB05A); color:#2A1241; "
@@ -320,7 +326,7 @@ def _header_toggle(header, on_about=None, title="", tries=0):
     win.setProperty("_hdr_toggle", True)
     menu = _top_menus(mb).get("View")
     if menu is None:
-        menu = QMenu("View", win)
+        menu = QMenu(_t("View"), win)
         win._digonto_view_menu = menu
         help_act = next((a for a in mb.actions() if a.text().replace("&", "") == "Help"), None)
         if help_act is not None:
@@ -329,7 +335,7 @@ def _header_toggle(header, on_about=None, title="", tries=0):
             mb.addMenu(menu)
     else:
         menu.addSeparator()
-    act = QAction("Hide header", win)
+    act = QAction(_t("Hide header"), win)
     act.setCheckable(True)
     st = QSettings("Digonto", "ui")
     hidden = str(st.value("header_hidden", "false")).lower() == "true"
@@ -518,7 +524,7 @@ def add_recent(slug, path):
 def file_menu(window, extra=()):
     """File menu: your own actions (text, shortcut, callback), then Exit and Quit (force)"""
     from PySide6.QtGui import QAction
-    fm = window.menuBar().addMenu("File")
+    fm = window.menuBar().addMenu(_t("File"))
     for text, sc, fn in extra:
         a = QAction(text, window)
         if sc:
@@ -527,11 +533,11 @@ def file_menu(window, extra=()):
         fm.addAction(a)
     if extra:
         fm.addSeparator()
-    ex = QAction("Exit", window)
+    ex = QAction(_t("Exit"), window)
     ex.setShortcut("Ctrl+Q")
     ex.triggered.connect(window.close)
     fm.addAction(ex)
-    q = QAction("Quit (force)", window)
+    q = QAction(_t("Quit (force)"), window)
     q.setShortcut("Ctrl+Shift+Q")
     q.triggered.connect(lambda: os._exit(0))
     fm.addAction(q)
@@ -1174,15 +1180,15 @@ def install_help_menu(win, title, on_about):
                     host.addAction(a)
             except RuntimeError:
                 pass
-    hmenu = QMenu("Help", win)
+    hmenu = QMenu(_t("Help"), win)
     win._digonto_help_menu = hmenu                      # keep the Python object alive with the window
     mb.addMenu(hmenu)
     hmenu.setProperty("_digonto_help", True)
-    tips = QAction("Quick tips", hmenu)
+    tips = QAction(_t("Quick tips"), hmenu)
     tips.triggered.connect(lambda: show_quick_help(win, name))
-    keys = QAction("Shortcuts", hmenu)
+    keys = QAction(_t("Shortcuts"), hmenu)
     keys.triggered.connect(lambda: show_all_shortcuts(win, name))
-    about = QAction("About", hmenu)
+    about = QAction(_t("About"), hmenu)
     about.triggered.connect(lambda: on_about())
     hmenu.addAction(tips)
     hmenu.addAction(keys)
@@ -1190,7 +1196,7 @@ def install_help_menu(win, title, on_about):
     hmenu.addAction(about)
     _fix_roles(hmenu)
     if sys.platform == "darwin":                         # macOS: also "About ..." in the program menu, as Mac users expect
-        mac_about = QAction("About " + title, win)
+        mac_about = QAction(_t("About ") + title, win)
         mac_about.setMenuRole(QAction.AboutRole)
         mac_about.triggered.connect(lambda: on_about())
         host = next((m for n, m in _top_menus(mb).items() if m is not hmenu), None)
@@ -1522,7 +1528,7 @@ class StartScreen(QWidget):
         drop.setStyleSheet(f"color:{SOFT}; font-size:12.5px; margin-top:10px;")
         v.addWidget(drop)
         v.addSpacing(26)
-        self.rec_title = QLabel("RECENT")
+        self.rec_title = QLabel(_t("RECENT"))
         self.rec_title.setObjectName("dgSec")
         self.rec_title.setAlignment(Qt.AlignCenter)
         v.addWidget(self.rec_title)
