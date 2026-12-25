@@ -33,37 +33,34 @@ object Splash {
         val v = SplashView(activity, title)
         host.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         blur(content, 28f)
+        // driven by the display's frame clock, not by ValueAnimator: phones with "animations off" in the
+        // developer or accessibility settings play ValueAnimators in 0 ms, and the opening was never seen
+        val start = android.os.SystemClock.uptimeMillis()
         var leaving = false
-        fun leave() {
-            if (leaving) return
-            leaving = true
-            v.anim?.cancel()
-            val h = max(1, host.height).toFloat()
-            ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 350
-                interpolator = DecelerateInterpolator(1.6f)
-                addUpdateListener {
-                    val k = it.animatedValue as Float
-                    v.translationY = h * 0.35f * k          // the picture goes down …
-                    v.alpha = 1f - k
-                    blur(v, 24f * k)
-                    blur(content, 28f * (1f - k))           // … and the app comes out of the blur
+        var leaveStart = 0L
+        val tick = object : Runnable {
+            override fun run() {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!leaving) {
+                    v.t = (now - start) / 1000f
+                    v.invalidate()
+                    if (v.t >= 2.1f) { leaving = true; leaveStart = now }
                 }
-                addListener(object : android.animation.AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(a: android.animation.Animator) { host.removeView(v); blur(content, 0f) }
-                })
-                start()
+                if (leaving) {
+                    val k = min(1f, (now - leaveStart) / 520f)
+                    val e = 1f - (1f - k) * (1f - k)                 // slows down at the end
+                    val h = max(1, host.height).toFloat()
+                    v.translationY = h * 0.35f * e                   // the picture goes down …
+                    v.alpha = 1f - e
+                    blur(v, 24f * e)
+                    blur(content, 28f * (1f - e))                    // … and the app comes out of the blur
+                    if (k >= 1f) { host.removeView(v); blur(content, 0f); return }
+                }
+                v.postOnAnimation(this)
             }
         }
-        v.setOnClickListener { leave() }
-        v.anim = ValueAnimator.ofFloat(0f, 2.1f).apply {
-            duration = 2100
-            addUpdateListener { v.t = it.animatedValue as Float; v.invalidate() }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: android.animation.Animator) { leave() }
-            })
-            start()
-        }
+        v.setOnClickListener { if (!leaving) { leaving = true; leaveStart = android.os.SystemClock.uptimeMillis() } }
+        v.postOnAnimation(tick)
     }
 
     private fun blur(view: View?, r: Float) {
