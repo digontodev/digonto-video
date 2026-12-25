@@ -53,8 +53,8 @@ class EditActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Dg.PAPER) }
-        val bar = header("Edit a video", null) { finish() }
-        headerAction(bar, "Export") { askExport() }
+        val bar = header(tr("Edit a video"), null) { finish() }
+        headerAction(bar, tr("Export")) { askExport() }
         root.addView(bar)
         info = TextView(this).apply { textSize = 13f; setTextColor(Dg.SOFT); setPadding(dp(16), dp(10), dp(16), dp(4)) }
         root.addView(info)
@@ -79,12 +79,12 @@ class EditActivity : AppCompatActivity() {
 
         val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(16)) }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(plainButton("+ Clips") { pickClips.launch("video/*") }.lp(0, WRAP, 1f, dp(3)))
-        musicBtn = plainButton("♪ Music") { musicMenu() }
+        row.addView(plainButton(tr("+ Clips")) { pickClips.launch("video/*") }.lp(0, WRAP, 1f, dp(3)))
+        musicBtn = plainButton(tr("♪ Music")) { musicMenu() }
         row.addView(musicBtn.lp(0, WRAP, 1f, dp(3)))
-        row.addView(plainButton("T Title") { askTitle() }.lp(0, WRAP, 1f, dp(3)))
+        row.addView(plainButton(tr("T Title")) { askTitle() }.lp(0, WRAP, 1f, dp(3)))
         tools.addView(row)
-        tools.addView(mainButton("Export video") { askExport() }.lp(MATCH, WRAP, 0f, dp(3)))
+        tools.addView(mainButton(tr("Export video")) { askExport() }.lp(MATCH, WRAP, 0f, dp(3)))
         root.addView(tools)
         setContentView(root)
 
@@ -136,24 +136,24 @@ class EditActivity : AppCompatActivity() {
     private fun musicMenu() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         box.addView(TextView(this).apply { text = if (film.music != null) "Music: ${film.musicName}" else "No music yet"; setTextColor(Dg.INK) })
-        box.addView(TextView(this).apply { text = "Music volume"; textSize = 13f; setTextColor(Dg.SOFT); setPadding(0, dp(12), 0, 0) })
+        box.addView(TextView(this).apply { text = tr("Music volume"); textSize = 13f; setTextColor(Dg.SOFT); setPadding(0, dp(12), 0, 0) })
         val vol = SeekBar(this).apply { max = 100; progress = (film.musicVolume * 100).toInt() }
         box.addView(vol)
-        val keep = CheckBox(this).apply { text = "Keep the sound of the clips"; isChecked = film.clipSound }
+        val keep = CheckBox(this).apply { text = tr("Keep the sound of the clips"); isChecked = film.clipSound }
         box.addView(keep)
-        val b = AlertDialog.Builder(this).setTitle("Music").setView(box)
-            .setPositiveButton("OK") { _, _ -> film.musicVolume = vol.progress / 100f; film.clipSound = keep.isChecked; refresh() }
-            .setNeutralButton("Choose music…") { _, _ -> film.musicVolume = vol.progress / 100f; film.clipSound = keep.isChecked; pickMusic.launch("audio/*") }
-        if (film.music != null) b.setNegativeButton("Remove music") { _, _ -> film.music = null; refresh() }
+        val b = AlertDialog.Builder(this).setTitle(tr("Music")).setView(box)
+            .setPositiveButton(tr("OK")) { _, _ -> film.musicVolume = vol.progress / 100f; film.clipSound = keep.isChecked; refresh() }
+            .setNeutralButton(tr("Choose music…")) { _, _ -> film.musicVolume = vol.progress / 100f; film.clipSound = keep.isChecked; pickMusic.launch("audio/*") }
+        if (film.music != null) b.setNegativeButton(tr("Remove music")) { _, _ -> film.music = null; refresh() }
         b.show()
     }
 
     private fun askTitle() {
-        val e = EditText(this).apply { setText(film.title); hint = "e.g. My trip to Köln"; isSingleLine = true }
-        AlertDialog.Builder(this).setTitle("Title (first 3 seconds)")
+        val e = EditText(this).apply { setText(film.title); hint = tr("e.g. My trip to Köln"); isSingleLine = true }
+        AlertDialog.Builder(this).setTitle(tr("Title (first 3 seconds)"))
             .setView(FrameLayout(this).apply { setPadding(dp(22), dp(6), dp(22), 0); addView(e) })
-            .setPositiveButton("OK") { _, _ -> film.title = e.text.toString().trim(); refresh() }
-            .setNegativeButton("No title") { _, _ -> film.title = ""; refresh() }.show()
+            .setPositiveButton(tr("OK")) { _, _ -> film.title = e.text.toString().trim(); refresh() }
+            .setNegativeButton(tr("No title")) { _, _ -> film.title = ""; refresh() }.show()
     }
 
     /** play a clip and set where it starts and ends */
@@ -183,24 +183,24 @@ class EditActivity : AppCompatActivity() {
         box.addView(sLabel); box.addView(start); box.addView(eLabel); box.addView(end)
         labels()
         AlertDialog.Builder(this).setTitle(c.name).setView(box)
-            .setPositiveButton("OK") { _, _ -> c.startMs = ms(start); c.endMs = ms(end); refresh() }
-            .setNegativeButton("Cancel", null)
+            .setPositiveButton(tr("OK")) { _, _ -> c.startMs = ms(start); c.endMs = ms(end); refresh() }
+            .setNegativeButton(tr("Cancel"), null)
             .setOnDismissListener { player.release() }
             .show()
     }
 
     private fun askExport() {
-        if (film.clips.isEmpty()) { Toast.makeText(this, "Add a clip first.", Toast.LENGTH_SHORT).show(); return }
+        if (film.clips.isEmpty()) { Toast.makeText(this, tr("Add a clip first."), Toast.LENGTH_SHORT).show(); return }
         val items = arrayOf("1080p - best (bigger file)", "720p - smaller, faster")
-        AlertDialog.Builder(this).setTitle("Export").setItems(items) { _, i -> film.tall = if (i == 0) 1080 else 720; export() }.show()
+        AlertDialog.Builder(this).setTitle(tr("Export")).setItems(items) { _, i -> film.tall = if (i == 0) 1080 else 720; export() }.show()
     }
 
     private fun export() {
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; isIndeterminate = true }
         val ex = Exporter(this, film)
-        val wait = AlertDialog.Builder(this).setTitle("Making the video …")
+        val wait = AlertDialog.Builder(this).setTitle(tr("Making the video …"))
             .setView(FrameLayout(this).apply { setPadding(dp(22), dp(10), dp(22), 0); addView(bar) })
-            .setNegativeButton("Stop") { _, _ -> ex.cancel() }
+            .setNegativeButton(tr("Stop")) { _, _ -> ex.cancel() }
             .setCancelable(false).show()
         val poll = object : Runnable {
             override fun run() {
@@ -218,15 +218,15 @@ class EditActivity : AppCompatActivity() {
                     lifecycleScope.launch {
                         val name = Saved.stamp("Video") + ".mp4"
                         val u = withContext(Dispatchers.IO) { Saved.publish(this@EditActivity, file, name) }
-                        if (u == null) { Toast.makeText(this@EditActivity, "The video could not be saved.", Toast.LENGTH_LONG).show(); return@launch }
-                        AlertDialog.Builder(this@EditActivity).setTitle("Done")
+                        if (u == null) { Toast.makeText(this@EditActivity, tr("The video could not be saved."), Toast.LENGTH_LONG).show(); return@launch }
+                        AlertDialog.Builder(this@EditActivity).setTitle(tr("Done"))
                             .setMessage("Saved in Movies › Digonto Video as\n$name")
-                            .setPositiveButton("Play") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                            .setNeutralButton("Share") { _, _ ->
+                            .setPositiveButton(tr("Play")) { _, _ -> startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                            .setNeutralButton(tr("Share")) { _, _ ->
                                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u)
                                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share video"))
                             }
-                            .setNegativeButton("OK", null).show()
+                            .setNegativeButton(tr("OK"), null).show()
                     }
                 }
             }
