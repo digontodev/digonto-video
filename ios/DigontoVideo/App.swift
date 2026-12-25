@@ -28,7 +28,11 @@ enum Dg {
 @main
 struct DigontoVideoApp: App {
     var body: some Scene {
-        WindowGroup { HomeView().tint(Dg.wine) }
+        WindowGroup {
+            OpeningHost(title: "Digonto Video") {
+     HomeView().tint(Dg.wine) 
+            }
+        }
     }
 }
 
