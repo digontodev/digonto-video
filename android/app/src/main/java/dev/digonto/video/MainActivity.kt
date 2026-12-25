@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
     private fun card(title: String, about: String, go: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(Color.WHITE); setStroke(dp(1), 0xFFE5DDEF.toInt()) }
+        background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(Dg.CARD); setStroke(dp(1), 0xFFE5DDEF.toInt()) }
         addView(TextView(this@MainActivity).apply {
             text = title; textSize = 18f; setTextColor(Dg.WINE); setTypeface(typeface, Typeface.BOLD)
         })
