@@ -11,11 +11,12 @@ except ImportError:  # pragma: no cover
         return s
 
 import os
+import struct
 import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, QRectF, QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QRectF, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtMultimedia import (QAudioFormat, QAudioSource, QCamera, QMediaCaptureSession,
                                   QMediaDevices, QScreenCapture, QVideoSink, QWindowCapture)
@@ -34,6 +35,14 @@ except Exception:  # noqa: BLE001
 
 SHAPES = ["Cut-out (just me)", "Circle", "Rounded box", "Box"]
 MAX_CAMS = 6
+SYSTEM_PYTHON = "/usr/bin/python3"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def portal_available():
+    """Wayland (DigontoOS, GNOME, KDE): apps cannot list windows; the desktop's share chooser can"""
+    return (sys.platform.startswith("linux") and bool(os.environ.get("WAYLAND_DISPLAY"))
+            and os.path.exists(SYSTEM_PYTHON) and os.path.exists(os.path.join(HERE, "portal_capture.py")))
 CORNERS = {"Top left": (0, 0), "Top right": (1, 0), "Bottom left": (0, 1), "Bottom right": (1, 1)}
 
 
@@ -363,12 +372,15 @@ class Studio(QObject):
             if "digonto video" in name.lower():
                 continue
             out.append((f"Window: {name[:60]}", ("window", k)))
+        if portal_available():
+            out.append((_t("Window") + ": " + _t("Choose a window … (the system asks)"), ("portal", 2)))
         out.append(("Part of the screen: drag around a window …", ("pick", 0)))
         out.append(("Only my cameras", ("none", 0)))
         return out
 
     def set_source(self, src):
         self.source = src
+        self._stop_portal()
         self.screen_cap.setActive(False)
         self.window_cap.setActive(False)
         self.scr_session.setScreenCapture(None)
@@ -388,6 +400,71 @@ class Studio(QObject):
             self.window_cap.setWindow(self.windows[k])
             self.scr_session.setWindowCapture(self.window_cap)
             self.window_cap.setActive(True)
+        elif kind == "portal":
+            self._start_portal({1: "screen", 2: "window", 3: "both"}.get(k, "window"))
+
+    # ---- Wayland: the desktop's own "share a window" chooser (xdg-desktop-portal + PipeWire), like Zoom / OBS
+    def _start_portal(self, what):
+        self._pbuf = bytearray()
+        pr = QProcess(self)
+        pr.readyReadStandardOutput.connect(self._portal_data)
+        pr.readyReadStandardError.connect(lambda: self._portal_msg(pr))
+        pr.finished.connect(lambda code, _st, me=pr: self._portal_done(me, code))
+        self._portal = pr
+        pr.start(SYSTEM_PYTHON, [os.path.join(HERE, "portal_capture.py"), what])
+
+    def _stop_portal(self):
+        pr = getattr(self, "_portal", None)
+        self._portal = None
+        if pr is not None:
+            try:
+                pr.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            pr.kill()
+            pr.waitForFinished(1000)
+
+    def _portal_data(self):
+        pr = self._portal
+        if pr is None:
+            return
+        self._pbuf += bytes(pr.readAllStandardOutput())
+        b = self._pbuf
+        last = None
+        while len(b) >= 16:
+            if b[:4] != b"DGF1":
+                k = b.find(b"DGF1", 1)
+                del b[:k if k > 0 else len(b)]
+                continue
+            w, h, stride = struct.unpack("<III", bytes(b[4:16]))
+            need = 16 + stride * h
+            if len(b) < need:
+                break
+            last = (w, h, stride, bytes(b[16:need]))
+            del b[:need]
+        if last:
+            w, h, stride, data = last
+            img = QImage(data, w, h, stride, QImage.Format_ARGB32).copy()      # BGRA bytes = ARGB32 on PCs
+            with self.lock:
+                self.screen_frame = img
+
+    def _portal_msg(self, pr):
+        for line in bytes(pr.readAllStandardError()).decode("utf-8", "replace").splitlines():
+            if line.startswith("#error"):
+                self.note.emit(_t("Window sharing failed") + ": " + line[7:])
+
+    def _portal_done(self, pr, code):
+        if pr is not self._portal:
+            return
+        self._portal = None
+        msg = {10: _t("Window sharing was cancelled."),
+               11: _t("The system refused window sharing."),
+               12: _t("No window was chosen.")}.get(code)
+        if code and not msg:
+            msg = _t("Window sharing stopped. Needed on Linux: sudo apt install python3-gi gir1.2-gstreamer-1.0 "
+                     "gstreamer1.0-pipewire gstreamer1.0-plugins-base")
+        if msg:
+            self.note.emit(msg)
 
     def _screen_in(self, f):
         with self.lock:
@@ -936,6 +1013,20 @@ class LiveWindow(QMainWindow):
             sv.addLayout(f)
             return f
         f = section(_t("What to show"))
+        # first what (full screen / one window / part of the screen / cameras), then which one
+        self.kind = QComboBox()
+        for label, key in ((_t("Full screen"), "screen"), (_t("Single window"), "window"),
+                           (_t("Part of the screen"), "pick"), (_t("Cameras only"), "none")):
+            self.kind.addItem(label, key)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        f.addRow(self.kind)
+        self._all_sources = []
+        self.ncams = QComboBox()
+        for n in range(1, MAX_CAMS + 1):
+            self.ncams.addItem(f"{n} " + (_t("camera") if n == 1 else _t("cameras")), n)
+        self.ncams.setToolTip(_t("How many cameras: they are placed side by side (2) or in a grid (3 to 6)"))
+        self.ncams.currentIndexChanged.connect(self._ncams_changed)
+        f.addRow(self.ncams)
         self.src = QComboBox()
         self.src.currentIndexChanged.connect(self._src_changed)
         again = QToolButton()
@@ -1161,30 +1252,76 @@ class LiveWindow(QMainWindow):
         self.notes.setText(text)
 
     def _fill_sources(self):
+        keep = [x for x in self._all_sources if x[1][0] == "area"]       # parts of the screen picked before
+        self._all_sources = [x for x in self.studio.list_sources() if x[1][0] not in ("pick",)] + keep
+        self._kind_changed()
+
+    def _kind_changed(self, *_):
+        """fill the second list with the screens, the windows or the picked parts; cameras only: how many"""
+        kind = self.kind.currentData() or "screen"
         cur = self.src.currentData()
+        self.ncams.setVisible(kind == "none")
+        self.src.setVisible(kind != "none")
+        if kind == "none":
+            self._src_changed()
+            return
+        want = {"screen": ("screen",), "window": ("window", "portal"), "pick": ("area",)}[kind]
+        items = [(label, data) for label, data in self._all_sources if data[0] in want]
         self.src.blockSignals(True)
         self.src.clear()
-        for label, data in self.studio.list_sources():
-            self.src.addItem(label, data)
-        k = self.src.findData(cur) if cur else 0
+        for label, data in items:
+            self.src.addItem(label.split(": ", 1)[-1] if kind != "pick" else label, data)
+        if kind == "pick":
+            self.src.addItem(_t("Drag around a window or area …"), ("pick", 0))
+        if kind == "window" and not items:
+            self.src.addItem(_t("No windows to choose here"), None)
+            self._note(_t("This system does not let apps list single windows (Wayland, or on a Mac without the Screen Recording "
+                          "permission). Choose 'Part of the screen' and drag around the window instead."))
+        k = self.src.findData(cur) if cur is not None else -1
         self.src.setCurrentIndex(max(0, k))
         self.src.blockSignals(False)
-        if not any((self.src.itemData(i) or ("",))[0] == "window" for i in range(self.src.count())):
-            self._note(_t("No single windows to choose here. On a Mac allow Digonto Video in System Settings > Privacy & Security > "
-                          "Screen & System Audio Recording, then press ⟳ - or choose 'Part of the screen' and drag around the window."))
+        if kind == "pick" and not items:
+            self._pick_area()
+            return
         self._src_changed()
 
+    def _ncams_changed(self, *_):
+        """cameras only, 1 to 6: switch that many cameras on (free devices in order), the rest off, then place them"""
+        n = self.ncams.currentData() or 1
+        cams = self.studio.cams
+        used = {c.dev_id for c in cams[:n] if c.on}
+        free = [d for d in self.cam_devs if bytes(d.id()) not in used]
+        for k, c in enumerate(cams):
+            if k < n and not c.on and free:
+                c.set_device(free.pop(0))
+            elif k >= n and c.on:
+                c.set_device(None)
+        on = sum(1 for c in cams if c.on)
+        if on < n:
+            self._note(f"{n} " + _t("cameras chosen but only") + f" {on} " + _t("found. Plug in more cameras and press ⟳."))
+        if on == 1:
+            c = next(c for c in cams if c.on)
+            c.size, c.pos = 0.85, (0.5, 0.55)
+        elif on > 1:
+            self.studio.arrange("row" if on == 2 else "grid")
+        self._fill_cameras()
+        self._sound_changed()
+
     def _src_changed(self, *_):
-        data = self.src.currentData() or ("none", 0)
+        if self.kind.currentData() == "none":
+            data = ("none", 0)
+        else:
+            data = self.src.currentData()
+            if data is None:                     # "no windows here": keep showing nothing new
+                return
         if data[0] == "pick":
             self._pick_area()
             return
         self.studio.set_source(tuple(data))
         self.bg_btn.setVisible(data[0] == "none")
         c = self.studio.cams[0]
-        if data[0] == "none" and c.size < 0.6 and sum(1 for x in self.studio.cams if x.on) <= 1:
-            c.size, c.pos = 0.85, (0.5, 0.55)
-            self._which_changed(self.studio.selected)
+        if data[0] == "none":
+            self._ncams_changed()
 
     def _pick_area(self):
         """drag a box around the window (or any part of the screen) to show; works where only whole screens can be captured"""
@@ -1197,17 +1334,22 @@ class LiveWindow(QMainWindow):
             self.show()
             self.raise_()
             if not r:
-                self.src.setCurrentIndex(0)
+                if not any(x[1][0] == "area" for x in self._all_sources):
+                    self.kind.setCurrentIndex(0)             # nothing picked: back to the full screen
                 return
             data = ("area", (n,) + tuple(r))
             label = _t("Part of the screen") + f" ({r[2]}×{r[3]})"
-            k = self.src.findData(data)
-            if k < 0:
-                self.src.blockSignals(True)
-                self.src.insertItem(max(0, self.src.count() - 2), label, data)
-                self.src.blockSignals(False)
-                k = self.src.findData(data)
-            self.src.setCurrentIndex(k)
+            if not any(x[1] == data for x in self._all_sources):
+                self._all_sources.append((label, data))
+            self.src.blockSignals(True)
+            self.src.clear()
+            for lb, d in self._all_sources:
+                if d[0] == "area":
+                    self.src.addItem(lb, d)
+            self.src.addItem(_t("Drag around a window or area …"), ("pick", 0))
+            self.src.setCurrentIndex(self.src.findData(data))
+            self.src.blockSignals(False)
+            self._src_changed()
         self._picker.picked.connect(done)
         QTimer.singleShot(250, self._picker.showFullScreen)
 

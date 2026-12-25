@@ -14,7 +14,8 @@
     "requirements.txt",
     "README.txt",
     "digonto_i18n.py",
-    "i18n"
+    "i18n",
+    "portal_capture.py"
   ],
   "requirements": "requirements.txt",
   "check": "import PySide6.QtWidgets, PySide6.QtMultimedia, PySide6.QtMultimediaWidgets, imageio_ffmpeg",
@@ -25,7 +26,12 @@
     "libpulse-mainloop-glib0",
     "libxext6",
     "libxrandr2",
-    "libxfixes3"
+    "libxfixes3",
+    "python3-gi",
+    "gir1.2-gstreamer-1.0",
+    "gir1.2-gst-plugins-base-1.0",
+    "gstreamer1.0-pipewire",
+    "gstreamer1.0-plugins-base"
   ],
   "macos_min": 13,
   "categories": "AudioVideo;Video;AudioVideoEditing;",
