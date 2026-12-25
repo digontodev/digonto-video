@@ -12,6 +12,12 @@
 Use:  frame = digonto_frame.Frame(window, "Digonto SSH", icon)   (in the window's __init__, before show())
       digonto_frame.apply_theme(app)                              (once, after QApplication)
 """
+try:
+    from digonto_i18n import tr as _t
+except ImportError:  # pragma: no cover
+    def _t(s):
+        return s
+
 import json
 import math
 import os
@@ -1825,7 +1831,7 @@ class TopRail(QWidget):
                 b.clicked.connect(fn)
             self.buttons[key] = b
             if key == "export":
-                b.setText("  Export")
+                b.setText(_t("  Export"))
                 primary(b)
                 b.setStyleSheet("padding: 4px 16px;")
                 self._right.append(b)
@@ -2274,7 +2280,7 @@ class AboutWindow(QDialog):
 
     def __init__(self, parent, name, version, html, icon=None):
         super().__init__(parent)
-        self.setWindowTitle("About " + name)
+        self.setWindowTitle(_t("About ") + name)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setFixedSize(600, 400)
@@ -2326,7 +2332,7 @@ class AboutWindow(QDialog):
             word.setDevicePixelRatio(2)
             foot.setPixmap(word)
         else:
-            foot.setText("Digonto · দিগন্ত")
+            foot.setText(_t("Digonto · দিগন্ত"))
         right.addWidget(foot)
         h.addLayout(right, 1)
         self.close_btn = Dot("close", "Close")
