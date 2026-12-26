@@ -56,4 +56,9 @@ targets:
           # keep the sandbox entitlements on the main program (the archive is unsigned; export re-signs with these)
           codesign --force --sign - --entitlements "${SRCROOT}/app.entitlements" "$APP/Contents/MacOS/${EXECUTABLE_NAME}"
           codesign -d --entitlements - "$APP/Contents/MacOS/${EXECUTABLE_NAME}" 2>&1 | grep -i sandbox
+          # helper programs inside (ffmpeg, ...): sandboxed, inheriting the app's rights
+          printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.app-sandbox</key><true/><key>com.apple.security.inherit</key><true/></dict></plist>\n' > "${DERIVED_FILE_DIR}/helper.entitlements"
+          find "$APP/Contents" -type f -perm -u+x ! -path "*/MacOS/${EXECUTABLE_NAME}" | while read -r f; do
+            if file "$f" | grep -q "Mach-O.*executable"; then echo "helper: $f"; codesign --force --sign - --entitlements "${DERIVED_FILE_DIR}/helper.entitlements" "$f"; fi
+          done
           ls -la "$APP/Contents/MacOS"
