@@ -98,6 +98,13 @@ jobs:
       - name: Build
         shell: bash
         run: python src/digonto-video/packaging/build.py --root src --apps digonto-video --out dist
+      - name: MSIX (for the Microsoft Store; the Store signs it)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          ARCH=x64; if [ "$RUNNER_ARCH" = "ARM64" ]; then ARCH=arm64; fi
+          python src/digonto-video/packaging/msix.py --app-dir src/digonto-video --frozen src/digonto-video/packaging/work/digonto-video/dist/digonto-video --out dist --arch $ARCH
       - name: Fixed names (stable download links for digonto.dev)
         shell: bash
         run: |
@@ -176,7 +183,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             Offline installers - no account, no internet needed.
-            - Windows 10/11: `-windows.exe` (Intel/AMD), `-windows-arm64.exe` (Windows 11 on ARM)
+            - Windows 10/11: `-windows.exe` (Intel/AMD), `-windows-arm64.exe` (Windows 11 on ARM); `.msix` files are for the Microsoft Store
             - macOS 13 or newer: `-macos-mchip.dmg` for Apple chip Macs (M1 and newer; if it is missing in this release, GitHub had no Apple-chip Mac free: the Intel one works too), `-macos-intel.dmg` for Intel Macs
               First start: System Settings > Privacy & Security > Open Anyway (not signed by Apple yet).
             - Ubuntu 24.04+ / Debian 13+: `-linux.deb` (Intel/AMD), `-linux-arm64.deb` (ARM)
