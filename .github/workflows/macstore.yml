@@ -1,0 +1,125 @@
+name: Mac App Store
+# Freezes the desktop app, wraps it in the Xcode project in mac/ (App Sandbox), signs it with Xcode's cloud signing
+# (App Store Connect API key) and uploads it to App Store Connect. Nothing is sent to review.
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload to App Store Connect (otherwise only build and check)"
+        type: boolean
+        default: true
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src/${{ github.event.repository.name }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1); [ -n "$X" ] || X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+      - name: Icons from digonto-brand
+        shell: bash
+        env:
+          BRAND_TOKEN: ${{ secrets.BRAND_TOKEN }}
+        run: bash src/${{ github.event.repository.name }}/tools/sync-brand.sh || true
+      - name: Libraries + freeze (PyInstaller)
+        id: freeze
+        shell: bash
+        run: |
+          N="${{ github.event.repository.name }}"
+          cd src/$N
+          REQ=requirements.txt; [ -f requirements-macos-intel.txt ] && REQ=requirements-macos-intel.txt
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r "$REQ"
+          python -m pip install pyinstaller==6.22.3 pyjwt==2.10.1 cryptography
+          OUT=$(python packaging/build.py --root .. --apps $N --freeze-only | tail -1)
+          echo "app=$OUT" >> "$GITHUB_OUTPUT"
+          ls -la "$OUT/Contents" "$OUT/Contents/MacOS"
+      - name: macOS app record (adds the Mac platform to the existing app, if missing)
+        if: inputs.upload
+        shell: bash
+        env:
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_KEY_P8: ${{ secrets.APPSTORE_KEY_P8 }}
+        run: python src/${{ github.event.repository.name }}/mac/asc_mac.py src/${{ github.event.repository.name }}/digonto-app.json
+      - name: Archive, sign (cloud) and upload
+        shell: bash
+        env:
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_KEY_P8: ${{ secrets.APPSTORE_KEY_P8 }}
+          BUILD: ${{ github.run_number }}
+          PYI_APP: ${{ steps.freeze.outputs.app }}
+        run: |
+          set -o pipefail
+          N="${{ github.event.repository.name }}"
+          ROOT="$PWD/src/$N"
+          cd "$ROOT/mac"
+          brew install xcodegen >/dev/null && xcodegen
+          read NAME VER BID CAT <<<"$(python3 - "$ROOT/digonto-app.json" <<'PY'
+          import json,sys
+          a=json.load(open(sys.argv[1]))
+          slug=a["slug"].replace("digonto-","")
+          cats={"video":"video","images":"photography","audio":"music","player":"music","ssh":"developer-tools","qr":"utilities",
+                "sync":"utilities","tools":"utilities","dtfrip":"graphics-design","sublimation":"graphics-design","vector":"graphics-design"}
+          cat="public.app-category."+cats.get(slug,"productivity")
+          print(a["name"].replace(" ","_"), a["version"], "dev.digonto."+slug, cat)
+          PY
+          )"
+          NAME="${NAME//_/ }"
+          # App Sandbox rights per app (what each app needs, nothing more)
+          SLUG="${N#digonto-}"; USES=""
+          ENT='<key>com.apple.security.app-sandbox</key><true/><key>com.apple.security.files.user-selected.read-write</key><true/>'
+          NET='<key>com.apple.security.network.client</key><true/>'
+          case "$SLUG" in
+            mail|ssh|pdf) ENT="$ENT$NET";;
+            sync) ENT="$ENT$NET<key>com.apple.security.network.server</key><true/>";;
+            audio) ENT="$ENT<key>com.apple.security.device.audio-input</key><true/>"; USES=mic;;
+            video) ENT="$ENT$NET<key>com.apple.security.device.audio-input</key><true/><key>com.apple.security.device.camera</key><true/>"; USES=mic,cam;;
+            dtfrip|sublimation) ENT="$ENT<key>com.apple.security.print</key><true/>";;
+          esac
+          printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>%s</dict></plist>\n' "$ENT" > app.entitlements
+          cat app.entitlements
+          ICNS=$(ls "$ROOT"/assets/*.icns | head -1)
+          mkdir -p ~/.appstoreconnect/private_keys
+          KP=~/.appstoreconnect/private_keys/AuthKey_$APPSTORE_KEY_ID.p8
+          printf '%s\n' "$APPSTORE_KEY_P8" > "$KP"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KP" -authenticationKeyID "$APPSTORE_KEY_ID" -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID")
+          echo "$NAME $VER ($BUILD) $BID"
+          xcodebuild -project MacStore.xcodeproj -scheme MacStore -destination "generic/platform=macOS" -configuration Release \
+            -archivePath "$PWD/app.xcarchive" "${AUTH[@]}" CODE_SIGNING_ALLOWED=NO \
+            APP_DISPLAY_NAME="$NAME" APP_BUNDLE_ID="$BID" APP_CATEGORY="$CAT" APP_ARCHS=x86_64 APP_ICNS="$ICNS" APP_USES="$USES" PYI_APP="$PYI_APP" \
+            MARKETING_VERSION="$VER" CURRENT_PROJECT_VERSION="$BUILD" archive > xb.log 2>&1 \
+            || { grep -E "error:|Error " xb.log | sort -u | head -60; tail -30 xb.log; exit 1; }
+          DEST=upload; [ "${{ inputs.upload }}" = "true" ] || DEST=export
+          cat > opts.plist <<PL
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>$DEST</string>
+            <key>teamID</key><string>FB6UMASLRF</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PL
+          sed -i '' 's/^          //' opts.plist
+          xcodebuild -exportArchive -archivePath "$PWD/app.xcarchive" -exportOptionsPlist opts.plist -exportPath "$PWD/out" "${AUTH[@]}" > xe.log 2>&1 \
+            || { grep -iE "error|invalid|not signed" xe.log | sort -u | head -80; tail -40 xe.log; rm -f "$KP"; exit 1; }
+          grep -iE "Upload succeeded|uploaded|EXPORT SUCCEEDED" xe.log | tail -5
+          rm -f "$KP"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: macstore-logs
+          path: |
+            src/${{ github.event.repository.name }}/mac/xb.log
+            src/${{ github.event.repository.name }}/mac/xe.log
+            src/${{ github.event.repository.name }}/mac/out/**
+          if-no-files-found: ignore
