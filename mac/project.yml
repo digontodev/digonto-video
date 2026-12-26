@@ -1,0 +1,59 @@
+# Mac App Store wrapper: Xcode builds a tiny app, then the frozen Python app (PyInstaller) replaces its insides.
+# Xcode's cloud signing (App Store Connect API key) signs everything on export - no certificate is stored anywhere.
+name: MacStore
+options:
+  deploymentTarget:
+    macOS: "13.0"
+targets:
+  MacStore:
+    type: application
+    platform: macOS
+    sources: [main.swift]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        CFBundleName: $(APP_DISPLAY_NAME)
+        CFBundleIconFile: AppIcon
+        LSApplicationCategoryType: $(APP_CATEGORY)
+        LSMinimumSystemVersion: "13.0"
+        NSHighResolutionCapable: true
+        ITSAppUsesNonExemptEncryption: false
+        NSHumanReadableCopyright: "Digonto - AGPL-3.0"
+    entitlements:
+      path: app.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+    settings:
+      base:
+        PRODUCT_NAME: $(APP_DISPLAY_NAME)
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
+        DEVELOPMENT_TEAM: FB6UMASLRF
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_VERSION: "5.0"
+        ARCHS: $(APP_ARCHS)
+        ONLY_ACTIVE_ARCH: NO
+    postBuildScripts:
+      - name: Put the frozen app inside
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          APP="${TARGET_BUILD_DIR}/${WRAPPER_NAME}"
+          [ -d "$PYI_APP" ] || { echo "error: PYI_APP missing: $PYI_APP"; exit 1; }
+          rm -rf "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
+          ditto "$PYI_APP/Contents/MacOS" "$APP/Contents/MacOS"
+          [ -d "$PYI_APP/Contents/Frameworks" ] && ditto "$PYI_APP/Contents/Frameworks" "$APP/Contents/Frameworks"
+          ditto "$PYI_APP/Contents/Resources" "$APP/Contents/Resources"
+          [ -f "$APP_ICNS" ] && cp "$APP_ICNS" "$APP/Contents/Resources/AppIcon.icns"
+          # the bootloader keeps its own name; the bundle runs it under the Xcode product name
+          SRC_EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$PYI_APP/Contents/Info.plist")
+          if [ "$SRC_EXE" != "${EXECUTABLE_NAME}" ]; then mv "$APP/Contents/MacOS/$SRC_EXE" "$APP/Contents/MacOS/${EXECUTABLE_NAME}"; fi
+          find "$APP" -name "*.pyc" -path "*__pycache__*" -delete || true
+          case ",$APP_USES," in *,mic,*) /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'To record sound when you press Record.'" "$APP/Contents/Info.plist" || true;; esac
+          case ",$APP_USES," in *,cam,*) /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'To show your camera when you add it to a recording or a live stream.'" "$APP/Contents/Info.plist" || true;; esac
+          # keep the sandbox entitlements on the main program (the archive is unsigned; export re-signs with these)
+          codesign --force --sign - --entitlements "${SRCROOT}/app.entitlements" "$APP/Contents/MacOS/${EXECUTABLE_NAME}"
+          codesign -d --entitlements - "$APP/Contents/MacOS/${EXECUTABLE_NAME}" 2>&1 | grep -i sandbox
+          ls -la "$APP/Contents/MacOS"
