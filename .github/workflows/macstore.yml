@@ -8,9 +8,14 @@ on:
         description: "Upload to App Store Connect (otherwise only build and check)"
         type: boolean
         default: true
+      chip:
+        description: "apple = Apple chip (M1 and newer, native); intel = Intel Macs"
+        type: choice
+        options: [apple, intel]
+        default: apple
 jobs:
   mac:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.chip == 'intel' && 'macos-15-intel' || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -54,7 +59,7 @@ jobs:
           APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
           APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
           APPSTORE_KEY_P8: ${{ secrets.APPSTORE_KEY_P8 }}
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ github.run_number }}${{ github.run_attempt }}
           PYI_APP: ${{ steps.freeze.outputs.app }}
         run: |
           set -o pipefail
@@ -73,6 +78,7 @@ jobs:
           PY
           )"
           NAME="${NAME//_/ }"
+          ARCH=arm64; [ "${{ inputs.chip }}" = "intel" ] && ARCH=x86_64
           # App Sandbox rights per app (what each app needs, nothing more)
           SLUG="${N#digonto-}"; USES=""
           ENT='<key>com.apple.security.app-sandbox</key><true/><key>com.apple.security.files.user-selected.read-write</key><true/>'
@@ -94,7 +100,7 @@ jobs:
           echo "$NAME $VER ($BUILD) $BID"
           xcodebuild -project MacStore.xcodeproj -scheme MacStore -destination "generic/platform=macOS" -configuration Release \
             -archivePath "$PWD/app.xcarchive" "${AUTH[@]}" CODE_SIGNING_ALLOWED=NO \
-            APP_DISPLAY_NAME="$NAME" APP_BUNDLE_ID="$BID" APP_CATEGORY="$CAT" APP_ARCHS=x86_64 APP_ICNS="$ICNS" APP_USES="$USES" PYI_APP="$PYI_APP" \
+            APP_DISPLAY_NAME="$NAME" APP_BUNDLE_ID="$BID" APP_CATEGORY="$CAT" APP_ARCHS="$ARCH" APP_ICNS="$ICNS" APP_USES="$USES" PYI_APP="$PYI_APP" \
             MARKETING_VERSION="$VER" CURRENT_PROJECT_VERSION="$BUILD" archive > xb.log 2>&1 \
             || { grep -E "error:|Error " xb.log | sort -u | head -60; tail -30 xb.log; exit 1; }
           DEST=upload; [ "${{ inputs.upload }}" = "true" ] || DEST=export
