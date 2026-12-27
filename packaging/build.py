@@ -320,16 +320,60 @@ def drag_dmg(main, stage_dir, out):
             show_pathbar = False
             show_sidebar = False
             show_icon_preview = False
-            icon_size = 112
+            icon_size = 104
             text_size = 13
-            icon_locations = {{{app!r}: (160, 150), "Applications": (440, 150), "READ ME FIRST.txt": (530, 330)}}
+            icon_locations = {{{app!r}: (160, 150), "Applications": (440, 150), "READ ME FIRST.txt": (530, 262)}}
             """))
     for attempt in range(5):                      # hdiutil (used by dmgbuild) is often busy on build machines
         try:
-            run([sys.executable, "-m", "dmgbuild", "-s", settings, main["name"], out]); return True
+            run([sys.executable, "-m", "dmgbuild", "-s", settings, main["name"], out]); break
         except subprocess.CalledProcessError:
             if attempt == 4: raise
             time.sleep(10 * (attempt + 1))
+    try:
+        small_readme_icon(out, work)
+    except Exception as e:                        # noqa: BLE001 - a big README icon is no reason to fail the build
+        print("README icon not changed:", e)
+    return True
+
+
+def small_readme_icon(dmg, work):
+    """Finder shows a text file as a big page preview; give READ ME FIRST.txt a small plain file icon instead"""
+    from PIL import Image, ImageDraw
+    png = os.path.join(work, "readme-icon.png")
+    im = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    x0, y0, w, h, fold = 186, 262, 140, 180, 40                 # a small page at the bottom of the icon, near its name
+    d.polygon([(x0, y0), (x0 + w - fold, y0), (x0 + w, y0 + fold), (x0 + w, y0 + h), (x0, y0 + h)],
+              fill=(250, 248, 252, 255), outline=(200, 190, 220, 255))
+    d.polygon([(x0 + w - fold, y0), (x0 + w - fold, y0 + fold), (x0 + w, y0 + fold)], fill=(226, 218, 238, 255))
+    for i in range(6):
+        y = y0 + 62 + i * 18
+        d.rounded_rectangle([x0 + 22, y, x0 + w - 22 - (36 if i == 5 else 0), y + 6], 3, fill=(185, 175, 210, 255))
+    im.save(png)
+    rw = os.path.join(work, "rw.sparseimage")
+    if os.path.exists(rw):
+        os.remove(rw)
+    run(["hdiutil", "convert", dmg, "-format", "UDSP", "-o", rw])
+    mnt = os.path.join(work, "mnt")
+    os.makedirs(mnt, exist_ok=True)
+    run(["hdiutil", "attach", rw, "-mountpoint", mnt, "-nobrowse", "-noverify", "-noautoopen"])
+    try:
+        target = os.path.join(mnt, "READ ME FIRST.txt")
+        js = ("ObjC.import('AppKit');"
+              f"var img=$.NSImage.alloc.initWithContentsOfFile({json.dumps(png)});"
+              f"$.NSWorkspace.sharedWorkspace.setIconForFileOptions(img,{json.dumps(target)},0);")
+        run(["osascript", "-l", "JavaScript", "-e", js])
+    finally:
+        for attempt in range(5):
+            if subprocess.run(["hdiutil", "detach", mnt]).returncode == 0:
+                break
+            time.sleep(5)
+    os.remove(dmg)
+    run(["hdiutil", "convert", rw, "-format", "UDZO", "-imagekey", "zlib-level=9", "-o", dmg])
+    os.remove(rw)
+
+
 
 
 def build_dmg(apps, slugs, pkg, frozen, outdir):
@@ -371,7 +415,7 @@ def build_dmg(apps, slugs, pkg, frozen, outdir):
                 "The first time, macOS says it cannot verify the program (it is not signed by Apple yet):\n"
                 "open System Settings > Privacy & Security, scroll down and click Open Anyway,\n"
                 "then open the program again. This is needed only once.\n\n"
-                "On Macs with an M chip, click Install if macOS asks to install Rosetta.\n")
+                "Use the -macos-mchip download on Macs with an M chip and -macos-intel on Intel Macs.\n")
     os.makedirs(outdir, exist_ok=True)
     arch = "arm64" if platform.machine() == "arm64" else "x86_64"
     out = os.path.join(outdir, f"{main['name'].replace(' ', '-')}-{main['version']}-macOS-{arch}.dmg")
